@@ -31,10 +31,11 @@ _AVAILABILITY_TTL = 30.0
 class OllamaProvider:
     name = "ollama"
 
-    def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None):
+    def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None, *, trust_env: bool = True):
         self.settings = settings
         self.model = settings.ollama_model
-        self._client = httpx.Client(base_url=settings.ollama_url, transport=transport, timeout=settings.ollama_timeout)
+        self._client = httpx.Client(base_url=settings.ollama_url, transport=transport,
+                                    timeout=settings.ollama_timeout, trust_env=trust_env)
         self._available: tuple[float, bool] | None = None
         # Observed generation speed (tokens/s), exponential moving average. Laptop GPUs
         # that can't hold the whole model run an 8B model at ~5-6 tokens/s.
@@ -59,7 +60,11 @@ class OllamaProvider:
         self._available = (now, ok)
         return ok
 
-    def _chat(self, prompt: str, schema: dict, system: str | None = SYSTEM_PROMPT, max_tokens: int = 2048) -> dict:
+    def close(self) -> None:
+        self._client.close()
+
+    def chat_json(self, prompt: str, schema: dict, system: str | None, max_tokens: int,
+                  *, context_tokens: int = 8192, timeout: httpx.Timeout | None = None) -> dict:
         messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
         body = {
             "model": self.model,
@@ -67,10 +72,10 @@ class OllamaProvider:
             "format": schema,
             "stream": False,
             "think": False,
-            "options": {"temperature": 0, "num_ctx": 8192, "num_predict": max_tokens},
+            "options": {"temperature": 0, "num_ctx": context_tokens, "num_predict": max_tokens},
         }
         try:
-            response = self._client.post("/api/chat", json=body)
+            response = self._client.post("/api/chat", json=body, timeout=timeout or self._client.timeout)
             response.raise_for_status()
             payload = response.json()
             content = payload["message"]["content"]
@@ -98,7 +103,7 @@ class OllamaProvider:
         last_error: Exception | None = None
         for attempt in range(2):  # one retry on invalid output
             try:
-                return compact_to_raw(self._chat(prompt, EXTRACTION_SCHEMA), lines)
+                return compact_to_raw(self.chat_json(prompt, EXTRACTION_SCHEMA, SYSTEM_PROMPT, 2048), lines)
             except (ProviderError, ValidationError, AttributeError, TypeError) as exc:
                 last_error = exc
                 log.warning("ollama extraction attempt %d failed: %s", attempt + 1, exc)
@@ -107,7 +112,7 @@ class OllamaProvider:
         raise ProviderError(str(last_error))
 
     def classify(self, text: str) -> str:
-        data = self._chat(CLASSIFY_PROMPT.format(text=trim_for_llm(text, 4000)), CLASSIFY_SCHEMA, system=None)
+        data = self.chat_json(CLASSIFY_PROMPT.format(text=trim_for_llm(text, 4000)), CLASSIFY_SCHEMA, None, 2048)
         doc_type = data.get("doc_type")
         if doc_type not in {"prescription", "lab_report", "discharge_summary", "other"}:
             raise ProviderError(f"unexpected doc_type {doc_type!r}")

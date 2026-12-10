@@ -12,6 +12,7 @@ from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 
+from app.copilot import router as copilot_router
 from app.config import get_settings
 from app.extract.pipeline import classify, extract, llm_status
 from app.ocr import HandwritingPageLimit, OCRUnavailable, UnreadableFile, UnsupportedFileType, run_ocr
@@ -29,6 +30,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("medvault.ai")
 
 app = FastAPI(title="MedVault AI service", version="1.0.0")
+app.include_router(copilot_router)
 
 
 @app.middleware("http")

@@ -72,6 +72,7 @@ func run(log *slog.Logger) error {
 		Log:            log,
 		CookieSecure:   cfg.CookieSecure,
 		MaxUploadBytes: cfg.MaxUploadBytes,
+		Copilot:        ai,
 		Health: []api.HealthCheck{
 			{Name: "db", Check: pool.Ping},
 			{Name: "redis", Check: func(context.Context) error { _, err := inspector.Queues(); return err }},

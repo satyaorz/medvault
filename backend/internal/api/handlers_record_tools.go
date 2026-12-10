@@ -17,23 +17,6 @@ func (s *Server) insights(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) askRecords(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Question string `json:"question"`
-	}
-	if !decodeJSON(w, r, &in) {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	defer cancel()
-	out, err := s.Store.AskRecords(ctx, userID(r), chi.URLParam(r, "profileID"), in.Question)
-	if err != nil {
-		s.writeStoreError(w, r, err, "profile")
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
 func (s *Server) doctorSummary(w http.ResponseWriter, r *http.Request) {
 	out, err := s.Store.DoctorSummary(r.Context(), userID(r), chi.URLParam(r, "profileID"))
 	if err != nil {

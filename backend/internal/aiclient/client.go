@@ -71,6 +71,26 @@ type ExtractResult struct {
 	Items    []Item       `json:"items"`
 }
 
+type CopilotReply struct {
+	Text  string `json:"text"`
+	Model string `json:"model"`
+}
+
+func (c *Client) RewriteCopilotQuestion(ctx context.Context, question string, history []string) (*CopilotReply, error) {
+	var out CopilotReply
+	return &out, c.postJSON(ctx, "/copilot/rewrite", map[string]any{"question": question, "history": history}, &out)
+}
+
+func (c *Client) AnswerCopilotQuestion(ctx context.Context, question, searchQuestion string, evidence []string) (*CopilotReply, error) {
+	in := struct {
+		Question       string   `json:"question"`
+		SearchQuestion string   `json:"search_question,omitempty"`
+		Evidence       []string `json:"evidence"`
+	}{question, searchQuestion, evidence}
+	var out CopilotReply
+	return &out, c.postJSON(ctx, "/copilot/answer", in, &out)
+}
+
 // Error is a non-2xx response from the AI service.
 type Error struct {
 	Status int

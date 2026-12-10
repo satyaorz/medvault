@@ -407,6 +407,7 @@ export interface RecordInsights {
 export interface CopilotAnswer {
   answer: string
   evidence: { label: string; detail?: string; sources: RecordSource[] }[]
+  model?: string
 }
 
 export interface DoctorSummary {

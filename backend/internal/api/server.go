@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"medvault/internal/aiclient"
 	"medvault/internal/auth"
 	"medvault/internal/queue"
 	"medvault/internal/store"
@@ -40,6 +41,7 @@ type Server struct {
 	CookieSecure   bool
 	MaxUploadBytes int64
 	Health         []HealthCheck
+	Copilot        *aiclient.Client
 
 	authLimiter *rateLimiter
 }

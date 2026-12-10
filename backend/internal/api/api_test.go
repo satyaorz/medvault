@@ -204,7 +204,7 @@ type env struct {
 	ai    *fakeAI
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T, configure ...func(*api.Server)) *env {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := testPool.Exec(ctx, `TRUNCATE users CASCADE`); err != nil {
@@ -219,6 +219,9 @@ func newEnv(t *testing.T) *env {
 	s := &api.Server{
 		Store: st, Files: files, Queue: q, Log: log, MaxUploadBytes: 1 << 20,
 		Tokens: auth.NewTokens([]byte("test-secret-test-secret-test-secret!"), time.Hour),
+	}
+	for _, option := range configure {
+		option(s)
 	}
 	e := &env{srv: httptest.NewServer(s.Routes()), files: files, queue: q, ai: ai}
 	t.Cleanup(e.srv.Close)

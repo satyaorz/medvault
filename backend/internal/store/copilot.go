@@ -19,8 +19,9 @@ type CopilotEvidence struct {
 }
 
 type CopilotAnswer struct {
-	Answer   string            `json:"answer"`
-	Evidence []CopilotEvidence `json:"evidence"`
+	Answer              string            `json:"answer"`
+	Evidence            []CopilotEvidence `json:"evidence"`
+	PrescriptionIssuers bool              `json:"-"`
 }
 
 func (s *Store) AskRecords(ctx context.Context, userID, profileID, question string) (*CopilotAnswer, error) {
@@ -37,11 +38,14 @@ func (s *Store) AskRecords(ctx context.Context, userID, profileID, question stri
 	if err != nil {
 		return nil, err
 	}
+	questionKey := recordKey(question)
+	if asksForPrescriptionIssuers(questionKey) {
+		return prescriptionIssuers(ctx, tx, profile.ID)
+	}
 	record, err := s.readRecord(ctx, tx, profile)
 	if err != nil {
 		return nil, err
 	}
-	questionKey := recordKey(question)
 	answer := record.answerFromFacts(questionKey, s.Today())
 	if len(answer.Evidence) > 0 {
 		answer.Evidence = answer.Evidence[:min(len(answer.Evidence), copilotLimit)]
@@ -109,7 +113,7 @@ func (r *recordSnapshot) answerFromFacts(question string, today time.Time) *Copi
 			out.Evidence = append(out.Evidence, CopilotEvidence{Label: label, Detail: detail, Sources: []RecordSource{source}})
 		}
 	}
-	withHistory := hasAnyTerm(question, "history", "previous", "past", "trend", "trends", "compare", "over time", "changed")
+	withHistory := hasAnyTerm(question, "history", "previous", "earlier", "prior", "before", "past", "trend", "trends", "compare", "over time", "change", "changes", "changed")
 	vitalTerms := []string{"vitals", "vital signs"}
 	genericVitals := hasAnyTerm(question, vitalTerms...) && len(queryKeywords(question, "vital", "signs", "vitals")) == 0
 	seenVitals := map[string]bool{}
@@ -138,6 +142,10 @@ func (r *recordSnapshot) answerFromFacts(question string, today time.Time) *Copi
 		for _, insight := range append(insights.Conflicts, insights.Changes...) {
 			named := hasTerm(question, recordKey(insight.Label))
 			kind, _, _ := strings.Cut(insight.Kind, "_")
+			// For a named lab, retrieve the dated readings below so each date stays with its value.
+			if kind == "lab" && named {
+				continue
+			}
 			terms := kindTerms[kind]
 			if !named && len(queryKeywords(question, terms...)) > 0 {
 				continue
@@ -289,15 +297,20 @@ func recordExcerpts(ctx context.Context, tx pgx.Tx, profileID, question string) 
 		), excerpts AS (
 			SELECT id, title, date, btrim(part[1]) AS quote, to_tsvector('english', part[1]) AS terms
 			FROM candidates CROSS JOIN LATERAL regexp_matches(ocr_text, '[^\r\n]{1,240}', 'g') AS part
+		), matched AS (
+			SELECT id, title, date, quote, excerpts.terms,
+				row_number() OVER (PARTITION BY id ORDER BY ts_rank_cd(excerpts.terms, q.match) DESC, quote) AS position
+			FROM excerpts CROSS JOIN q WHERE excerpts.terms @@ q.match
+			GROUP BY id, title, date, quote, excerpts.terms, q.match
+		), ranked AS (
+			SELECT id, title, date, quote, `+score+` AS score
+			FROM (SELECT * FROM matched WHERE position <= 4) AS excerpts CROSS JOIN q
 		)
 		SELECT id, title, date, quote FROM (
-			SELECT id, title, date, quote, terms FROM excerpts CROSS JOIN (SELECT match FROM q) AS filter
-			WHERE excerpts.terms @@ filter.match
-			GROUP BY id, title, date, quote, terms, filter.match
-			ORDER BY ts_rank_cd(terms, filter.match) DESC, date DESC, id, quote
-			LIMIT 120
-		) AS excerpts CROSS JOIN q
-		ORDER BY `+score+` DESC, date DESC, id, quote LIMIT 5`,
+			SELECT DISTINCT ON (id) id, title, date, quote, score
+			FROM ranked ORDER BY id, score DESC, quote
+		) AS best
+		ORDER BY score DESC, date DESC, id, quote LIMIT 5`,
 		profileID, strings.Join(words, " | "), strings.Join(words, " "))
 	if err != nil {
 		return nil, err

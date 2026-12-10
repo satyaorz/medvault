@@ -126,6 +126,9 @@ Record tools read a consistent PostgreSQL snapshot. Alerts are derived from the 
 record and explicit OCR statements, so review and document changes update their evidence
 without a separate backfill. The copilot retrieves structured facts first and ranks
 matching OCR excerpts through PostgreSQL full-text search and pgvector when available.
+After the Go API verifies profile ownership, the AI service uses Ollama to resolve follow-up
+questions and compose answers from the retrieved evidence. It checks source numbers and
+numeric values against that evidence. The Go API keeps the database results as a fallback.
 Doctor summary links store a token digest and an expiry. Recipients see a limited live
 summary. Original documents and copilot access remain protected by profile ownership.
 

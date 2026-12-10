@@ -49,6 +49,12 @@ def test_rules_extract_lab_report():
     assert len(raw.lab_results) == 6
 
 
+def test_document_facility_ignores_lab_accession_number():
+    header = "Lab No. : 26152301 Age : 25 Years\n"
+    assert extract_rules(header, "lab_report").document.facility is None
+    assert extract_rules(header + "Northbridge Clinic", "prescription").document.facility == "Northbridge Clinic"
+
+
 def test_pipeline_lab_report_contract_shape():
     response = extract(LAB_REPORT, "lab_report")
     assert response.provider == "rules" and response.model is None

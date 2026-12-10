@@ -39,6 +39,7 @@ _FACILITY_WORDS = re.compile(
     r"nursing home|health ?care|polyclinic|imaging|scan cent(?:re|er)|pharmacy|chemists?|medicals|institute|centre|center)\b",
     re.I,
 )
+_LAB_IDENTIFIER = re.compile(r"\b(?:lab(?:oratory)?|sample|specimen|report)\s+(?:no\b|number\b|id\b)", re.I)
 _DOCTOR = re.compile(r"\bDr\.?\s+([A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*){0,3})")
 _QUALIFICATION = re.compile(r"\s+\b(MBBS|MD|MS|DM|DNB|FRCS|MRCP|BAMS|BHMS|BDS|DCH|DGO|PhD|M\.?D\.?|M\.?B\.?B\.?S\.?)\b.*$")
 _PATIENT = re.compile(
@@ -78,6 +79,8 @@ def _line_at(text: str, index: int) -> str:
 def _facility(lines: list[str]) -> str | None:
     for line in lines[:8]:
         for segment in re.split(r"\s{2,}|\|", line):
+            if _LAB_IDENTIFIER.search(segment):
+                continue
             if _FACILITY_WORDS.search(segment) and not re.search(r"\b(dr\.|ref|patient|name)\b", segment, re.I):
                 value = clean(re.split(r",|\bph(?:one)?\b|\btel\b", segment, flags=re.I)[0])
                 if value and 3 <= len(value) <= 80:

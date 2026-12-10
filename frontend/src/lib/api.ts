@@ -224,8 +224,8 @@ export const api = {
     request<{ readings: VitalReading[] }>(`/profiles/${pid}/vitals`).then((r) => r.readings),
 
   insights: (pid: string) => request<RecordInsights>(`/profiles/${pid}/insights`),
-  askRecords: (pid: string, question: string) =>
-    request<CopilotAnswer>(`/profiles/${pid}/copilot`, { method: "POST", body: { question } }),
+  askRecords: (pid: string, question: string, history: string[]) =>
+    request<CopilotAnswer>(`/profiles/${pid}/copilot`, { method: "POST", body: { question, history } }),
   doctorSummary: (pid: string) => request<DoctorSummary>(`/profiles/${pid}/doctor-summary`),
   summaryShares: {
     list: (pid: string) =>

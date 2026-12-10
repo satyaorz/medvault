@@ -175,6 +175,16 @@ units, medicine brands→generics, frequency shorthand) → grounding check (doe
 Errors: `422` invalid request, `502` LLM failure after retries (the service should instead
 fall back to the rules extractor and say `"provider": "rules"` whenever possible).
 
+### Record Copilot
+
+- `POST /copilot/rewrite` takes `{ question, history }`, with one to four earlier questions,
+  and returns `{ text, model }` with a standalone search question.
+- `POST /copilot/answer` takes `{ question, search_question?, evidence }`, with up to eight
+  evidence strings. It returns `{ text, model }` with numbered references when evidence is
+  used, or a clarification or greeting when the evidence array is empty. Both endpoints use
+  the configured local Ollama model. Invalid output or an unavailable model lets the Go API
+  return the record search results.
+
 ---
 
 ## 3. Public REST API (Go, default `http://localhost:8080`, all under `/api`)
@@ -358,9 +368,11 @@ Status rules in precedence order
 
 - `GET /api/profiles/{pid}/insights` returns `{ changes, conflicts }`. Each entry has
   `kind`, `label`, `detail`, `date`, and `sources`.
-- `POST /api/profiles/{pid}/copilot` takes `{ question }` with up to 500 characters.
-  It returns `{ answer, evidence }`. Each evidence item has a `label`, optional
-  `detail`, and `sources`.
+- `POST /api/profiles/{pid}/copilot` takes `{ question, history? }`. The question and up to
+  four earlier questions can each have up to 500 characters. The response includes
+  `{ answer, evidence, model? }`. The optional model indicates an Ollama-generated answer,
+  whose one-based references map to the evidence array when evidence is available. Each
+  evidence item has a `label`, optional `detail`, and `sources`.
 - A source contains `document_id`, `title`, `date`, and an optional verbatim `quote`.
 
 ### Doctor summary and sharing

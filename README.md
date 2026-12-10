@@ -29,7 +29,7 @@ facts, and helps users compare and share their records.*
 | 🫀 | **Vitals**: blood pressure, pulse, and weight, with reading history and links to the source documents |
 | 💊 | **Medications**: current vs past, dose history, morning/afternoon/night schedule, "not in your latest prescription — confirm" |
 | 🔔 | **Record changes**: prescription changes, lab movements, new diagnoses and conflicting allergy declarations |
-| 💬 | **Record copilot**: answers from structured facts and finds relevant OCR excerpts, with links to original documents |
+| 💬 | **Record copilot**: local Ollama chat with follow-up questions and links to the source documents |
 | 🩺 | **Doctor summary**: print a compact record or create a revocable link that expires automatically |
 
 ## How the AI is kept reliable
@@ -97,6 +97,25 @@ make down
 
 Inside Docker, the AI service reaches a host Ollama at `host.docker.internal`. Start Ollama
 with `OLLAMA_HOST=0.0.0.0` so containers can reach it, or set `LLM_PROVIDER=rules`.
+
+### Local Record Copilot chat
+
+With Ollama running and reachable from Docker, install the default chat model and start MedVault.
+
+```bash
+ollama pull qwen2.5:1.5b && make up
+```
+
+Open **Record copilot** for a profile and ask about its records. Try “What was my latest
+hemoglobin?” followed by “Show me the earlier ones.” The conversation stays in the current
+page. Open **Sources** under an answer to see the evidence cards and original documents.
+When a question is unclear or has no matching evidence, the chat can ask for more detail.
+Ask “Which facilities issued my prescriptions?” to see the facility names recorded on prescriptions.
+
+Use `COPILOT_MODEL` to select a different installed local chat model. `OLLAMA_URL` selects the
+Ollama endpoint the AI service can reach. Copilot uses this model independently of
+`LLM_PROVIDER`, which configures document extraction. If the model is unavailable or cannot
+produce an answer with valid source references, the page shows the record search results.
 
 ### Choosing the extraction engine
 
@@ -209,9 +228,9 @@ docs/                        ARCHITECTURE.md, CONTRACTS.md
   comparison threshold or a change in the recorded reference-range flag.
 - **Allergy conflicts** link an accepted allergy and a conflicting declaration from another
   document. MedVault keeps both sources available for review.
-- **Record copilot** answers supported questions from the profile’s structured record. For
-  free-text questions, it returns relevant OCR excerpts. The Docker database enables pgvector
-  to rank excerpts using offline word features. Plain PostgreSQL uses full-text ranking.
+- **Record copilot** uses accepted record facts or relevant OCR excerpts as evidence for its
+  local chat answers. The Docker database enables pgvector to rank excerpts using offline
+  word features. Plain PostgreSQL uses full-text ranking.
 - **Doctor summary** includes allergies, conflicts, diagnoses, medicines, recent labs and
   upcoming follow-ups. Share links open the latest compact summary for 1 hour, 24 hours or
   7 days. The owner can revoke a link from the summary page.

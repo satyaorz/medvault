@@ -4,12 +4,109 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"medvault/internal/aiclient"
+	"medvault/internal/api"
 	"medvault/internal/extraction"
 	"medvault/internal/store"
 )
+
+func TestCopilotModelUnavailableFallsBackToOwnedRecords(t *testing.T) {
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer model.Close()
+
+	e := newEnv(t, func(s *api.Server) { s.Copilot = aiclient.New(model.URL) })
+	owner, outsider := e.client(t), e.client(t)
+	pid := owner.register("copilot-owner@example.com")
+	outsider.register("copilot-outsider@example.com")
+	id := recordDocumentFixture(t, owner, pid, "lab_report", "2026-03-15", "HGB 12.4 g/dL", 42,
+		recordFact(t, "lab_result", `{"test_name_original":"HGB","canonical_name":"Hemoglobin","canonical_code":"hemoglobin","value":12.4,"unit":"g/dL"}`, "HGB 12.4 g/dL"))
+	path := "/api/profiles/" + pid + "/copilot"
+	body := map[string]any{"question": "What is my latest HGB?", "history": []string{"Show lab results"}}
+	expect(t, outsider.do("POST", path, body), http.StatusNotFound)
+	if calls.Load() != 0 {
+		t.Fatal("an unauthorized request reached the model")
+	}
+	result := owner.do("POST", path, body)
+	expect(t, result, http.StatusOK)
+	var reply struct {
+		store.CopilotAnswer
+		Model string
+	}
+	result.json(t, &reply)
+	if calls.Load() == 0 || reply.Model != "" || len(reply.Evidence) != 1 ||
+		reply.Evidence[0].Sources[0].DocumentID != id || !strings.Contains(reply.Evidence[0].Detail, "12.4 g/dL") {
+		t.Fatalf("expected a sourced fallback answer, got %+v", reply)
+	}
+}
+
+func TestCopilotFindsPrescriptionIssuersInsteadOfLabNumbers(t *testing.T) {
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"The facilities are listed in these documents. [1]","model":"local-test"}`))
+	}))
+	defer model.Close()
+
+	e := newEnv(t, func(s *api.Server) { s.Copilot = aiclient.New(model.URL) })
+	owner := e.client(t)
+	pid := owner.register("copilot-issuers@example.com")
+	path := "/api/profiles/" + pid + "/copilot"
+	ask := func(question string) store.CopilotAnswer {
+		t.Helper()
+		response := owner.do("POST", path, map[string]string{"question": question})
+		expect(t, response, http.StatusOK)
+		var answer store.CopilotAnswer
+		response.json(t, &answer)
+		return answer
+	}
+	lab := recordDocumentFixture(t, owner, pid, "lab_report", "2026-02-17",
+		"Facility: Unrelated Diagnostic Lab\nLab No. 26152301 Page 1\nLab No. 26152301 Page 2\nLab No. 26152301 Page 3\nLab No. 26152301 Page 4", 43)
+	unknown := recordDocumentFixture(t, owner, pid, "prescription", "2026-02-18", "Dummy prescription report", 44)
+	if _, err := testPool.Exec(context.Background(),
+		"UPDATE documents SET source = 'Lab No. 26152301 Age 25 Years' WHERE id = $1", unknown); err != nil {
+		t.Fatal(err)
+	}
+
+	question := "what were the labs i have received prescription from ?"
+	if answer := ask(question); len(answer.Evidence) != 0 ||
+		!strings.Contains(answer.Answer, "couldn’t identify an issuing facility") || calls.Load() != 0 {
+		t.Fatalf("an unrelated report or ID was treated as an issuer: %+v", answer)
+	}
+
+	station := recordDocumentFixture(t, owner, pid, "prescription", "2026-02-19", "Clinic: Station Health", 45)
+	recordDocumentFixture(t, owner, pid, "prescription", "2026-02-20", "Facility: Station Health", 46)
+	northbridge := recordDocumentFixture(t, owner, pid, "prescription", "2026-02-21", "Prescription", 47)
+	if _, err := testPool.Exec(context.Background(),
+		"UPDATE documents SET source = 'Northbridge Clinic' WHERE id = $1", northbridge); err != nil {
+		t.Fatal(err)
+	}
+	answer := ask(question)
+	if len(answer.Evidence) != 2 || !strings.Contains(answer.Answer, "Station Health") ||
+		!strings.Contains(answer.Answer, "Northbridge Clinic") || calls.Load() != 1 ||
+		answer.Evidence[0].Sources[0].DocumentID != northbridge || answer.Evidence[1].Sources[0].DocumentID == station {
+		t.Fatalf("expected named, deduplicated issuers despite a vague model response: %+v", answer)
+	}
+	excerpts := ask("Lab No 26152301")
+	count := 0
+	for _, evidence := range excerpts.Evidence {
+		if evidence.Sources[0].DocumentID == lab {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected one OCR excerpt from the lab report, got %+v", excerpts)
+	}
+}
 
 func recordDocumentFixture(t *testing.T, c *client, pid, kind, date, text string, number int, facts ...store.NewItem) string {
 	t.Helper()
@@ -114,6 +211,12 @@ func TestRecordTools(t *testing.T) {
 	answer := ask("What is my latest HGB?")
 	if len(answer.Evidence) != 1 || answer.Evidence[0].Sources[0].DocumentID != lab2 || !strings.Contains(answer.Evidence[0].Detail, "12.4 g/dL") {
 		t.Fatalf("expected grounded latest HGB: %+v", answer)
+	}
+	answer = ask("What changed in my hemoglobin?")
+	if len(answer.Evidence) != 2 ||
+		!strings.Contains(answer.Evidence[0].Detail, "12.4 g/dL") || !strings.Contains(answer.Evidence[0].Detail, "2026-03-15") ||
+		!strings.Contains(answer.Evidence[1].Detail, "14.2 g/dL") || !strings.Contains(answer.Evidence[1].Detail, "2026-02-15") {
+		t.Fatalf("expected each comparison reading to carry its own date: %+v", answer)
 	}
 	answer = ask("What does the record say about Northbridge Clinic?")
 	if len(answer.Evidence) != 1 || answer.Evidence[0].Sources[0].Quote != "Facility: Northbridge Clinic" ||

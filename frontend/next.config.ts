@@ -18,6 +18,7 @@ const nextConfig: NextConfig = {
     // Request bodies that pass through proxy.ts are buffered up to this size. /api is excluded
     // from the proxy matcher, but keep the limit above the 20 MB upload cap as a safety net.
     proxyClientMaxBodySize: "25mb",
+    proxyTimeout: 60_000, // allow a cold local Copilot model to load and answer
   },
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${apiUrl}/api/:path*` }]

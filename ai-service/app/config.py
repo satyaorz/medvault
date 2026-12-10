@@ -30,6 +30,7 @@ class Settings:
     tesseract_timeout: float
     tesseract_languages: str
     handwriting_model: str
+    copilot_model: str
 
     @staticmethod
     def from_env() -> "Settings":
@@ -48,6 +49,7 @@ class Settings:
             tesseract_timeout=float(_env("TESSERACT_TIMEOUT", "120")),
             tesseract_languages=_env("TESSERACT_LANGUAGES", "eng"),
             handwriting_model=os.environ.get("OCR_HANDWRITING_MODEL", "").strip(),
+            copilot_model=_env("COPILOT_MODEL", "qwen2.5:1.5b"),
         )
 
 

@@ -8,6 +8,7 @@ import { toast } from "sonner"
 
 import { FormField } from "@/components/common/form-field"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogContent,
@@ -51,6 +52,7 @@ export function UploadDialog({ profileId, trigger }: { profileId: string; trigge
   const [docDate, setDocDate] = useState("")
   const [docType, setDocType] = useState<string>(AUTO)
   const [source, setSource] = useState("")
+  const [handwriting, setHandwriting] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const queryClient = useQueryClient()
   const router = useRouter()
@@ -77,6 +79,7 @@ export function UploadDialog({ profileId, trigger }: { profileId: string; trigge
   }, [])
 
   const reset = () => {
+    setHandwriting(false)
     setEntries([])
     setTitle("")
     setDocDate("")
@@ -127,6 +130,7 @@ export function UploadDialog({ profileId, trigger }: { profileId: string; trigge
       doc_date: docDate || undefined,
       doc_type: docType === AUTO ? undefined : (docType as DocType),
       source: source.trim() || undefined,
+      ocr_mode: handwriting ? "handwriting" : undefined,
     }
     let succeeded = 0
     let cursor = 0
@@ -286,6 +290,16 @@ export function UploadDialog({ profileId, trigger }: { profileId: string; trigge
           <FormField id={`${ids}-source`} label="Hospital / lab (optional)" className="sm:col-span-2">
             <Input id={`${ids}-source`} value={source} onChange={(e) => setSource(e.target.value)} placeholder="e.g. Apollo Diagnostics" maxLength={200} />
           </FormField>
+          <div className="flex items-start gap-2 sm:col-span-2">
+            <Checkbox id={`${ids}-handwriting`} aria-describedby={`${ids}-handwriting-hint`} checked={handwriting}
+              onCheckedChange={(checked) => setHandwriting(checked === true)} />
+            <div className="space-y-0.5">
+              <label htmlFor={`${ids}-handwriting`} className="block text-sm font-medium">Use handwriting OCR</label>
+              <p id={`${ids}-handwriting-hint`} className="text-xs text-muted-foreground">
+                Requires a local vision model. You’ll review every reading before it enters the record.
+              </p>
+            </div>
+          </div>
         </fieldset>
 
         <DialogFooter>

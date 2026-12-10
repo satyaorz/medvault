@@ -21,6 +21,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
@@ -39,6 +40,7 @@ function toValues(doc: DocumentDetail): DocumentMetaValues {
     doc_date: doc.doc_date ?? "",
     doc_type: doc.doc_type === "unknown" ? "" : doc.doc_type,
     source: doc.source ?? "",
+    ocr_mode: doc.ocr_mode ?? "standard",
   }
 }
 
@@ -49,6 +51,7 @@ export function diffDocumentPatch(original: DocumentMetaValues, next: DocumentMe
   if (next.doc_date !== original.doc_date) patch.doc_date = next.doc_date || null
   if (next.doc_type !== original.doc_type && next.doc_type) patch.doc_type = next.doc_type as DocType
   if (next.source.trim() !== original.source) patch.source = next.source.trim() || null
+  if (next.ocr_mode !== original.ocr_mode) patch.ocr_mode = next.ocr_mode
   return patch
 }
 
@@ -146,6 +149,16 @@ export function DocumentDetailsForm({ doc }: { doc: DocumentDetail }) {
         <FormField id="doc-source" label="Hospital / lab" error={errors.source?.message} className="sm:col-span-2">
           <Input id="doc-source" aria-invalid={!!errors.source} {...form.register("source")} />
         </FormField>
+        <div className="flex items-start gap-2 sm:col-span-2">
+          <Controller control={form.control} name="ocr_mode" render={({ field }) => (
+            <Checkbox id="doc-handwriting" aria-describedby="doc-handwriting-hint" checked={field.value === "handwriting"}
+              onCheckedChange={(checked) => field.onChange(checked === true ? "handwriting" : "standard")} />
+          )} />
+          <div className="space-y-0.5">
+            <label htmlFor="doc-handwriting" className="block text-sm font-medium">Use handwriting OCR</label>
+            <p id="doc-handwriting-hint" className="text-xs text-muted-foreground">Save changes, then select Reprocess to apply this mode.</p>
+          </div>
+        </div>
         <div className="flex gap-2 sm:col-span-2">
           <Button type="submit" disabled={!isDirty || updateDoc.isPending}>
             {updateDoc.isPending ? <Loader2 className="animate-spin" aria-hidden /> : <Save aria-hidden />}

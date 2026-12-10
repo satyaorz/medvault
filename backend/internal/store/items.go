@@ -140,6 +140,11 @@ func materialize(ctx context.Context, tx pgx.Tx, itemID, docID, profileID string
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::date)`,
 			profileID, docID, itemID, x.LabCode(), x.DisplayName(), x.TestNameOriginal, x.Value, x.ValueText, x.Unit,
 			x.ValueOriginal, x.UnitOriginal, x.ReferenceLow, x.ReferenceHigh, x.Flag, x.MeasuredAt)
+	case *extraction.VitalSign:
+		_, err = tx.Exec(ctx, `INSERT INTO vital_signs
+			(profile_id, document_id, item_id, code, value, diastolic, measured_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::date)`,
+			profileID, docID, itemID, x.Code, x.Value, x.Diastolic, x.MeasuredAt)
 	case *extraction.Medication:
 		var medID string
 		err = tx.QueryRow(ctx, `INSERT INTO medications (profile_id, canonical_key, generic_name) VALUES ($1, $2, $3)
@@ -171,7 +176,7 @@ func materialize(ctx context.Context, tx pgx.Tx, itemID, docID, profileID string
 }
 
 func dematerialize(ctx context.Context, tx pgx.Tx, itemID string) error {
-	for _, table := range []string{"lab_results", "medication_events", "conditions", "allergies", "encounters"} {
+	for _, table := range []string{"lab_results", "vital_signs", "medication_events", "conditions", "allergies", "encounters"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE item_id = $1`, itemID); err != nil {
 			return err
 		}

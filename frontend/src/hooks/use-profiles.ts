@@ -25,7 +25,7 @@ export function useUpdateProfile() {
     mutationFn: ({ id, input }: { id: string; input: Partial<ProfileInput> }) => api.profiles.update(id, input),
     onSuccess: (profile) => {
       queryClient.invalidateQueries({ queryKey: qk.profiles })
-      queryClient.invalidateQueries({ queryKey: qk.summary(profile.id) })
+      queryClient.invalidateQueries({ queryKey: qk.profile(profile.id) })
     },
   })
 }

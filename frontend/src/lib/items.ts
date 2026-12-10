@@ -1,12 +1,19 @@
-import { DIAGNOSIS_STATUS_LABELS, ENCOUNTER_TYPE_LABELS, FORM_LABELS, TIMING_LABELS } from "@/lib/constants"
-import { formatDate, formatDuration, formatLabValue, formatReferenceRange, summarizeMedication } from "@/lib/format"
-import type { ExtractedItem, ItemKind, LabFlag } from "@/lib/types"
+import { DIAGNOSIS_STATUS_LABELS, ENCOUNTER_TYPE_LABELS, FORM_LABELS, TIMING_LABELS, VITAL_LABELS, VITAL_UNITS } from "@/lib/constants"
+import { formatDate, formatDuration, formatLabValue, formatNumber, formatReferenceRange, summarizeMedication } from "@/lib/format"
+import type { ExtractedItem, ItemKind, LabFlag, VitalSignData } from "@/lib/types"
 
 export interface ItemSummary {
   label: string
   value: string
   detail: string | null
   flag: LabFlag | null
+}
+
+export function formatVital({ value, diastolic, code }: Pick<VitalSignData, "value" | "diastolic" | "code">): string {
+  if (value === null) return "—"
+  const reading = diastolic === null ? formatNumber(value) : `${formatNumber(value)}/${formatNumber(diastolic)}`
+  const unit = VITAL_UNITS[code]
+  return unit ? `${reading} ${unit}` : reading
 }
 
 /** One-line human summary for any extracted item, used in lists and review cards. */
@@ -23,6 +30,9 @@ export function summarizeItem(item: ExtractedItem): ItemSummary {
         flag: d.flag,
       }
     }
+    case "vital_sign":
+      return { label: VITAL_LABELS[item.data.code] ?? "Vital sign", value: formatVital(item.data),
+        detail: item.data.measured_at ? formatDate(item.data.measured_at) : null, flag: null }
     case "medication": {
       const d = item.data
       const extras = [

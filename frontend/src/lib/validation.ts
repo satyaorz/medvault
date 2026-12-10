@@ -42,5 +42,6 @@ export const documentMetaSchema = z.object({
   doc_date: optionalIsoDate,
   doc_type: z.union([z.literal(""), z.enum(SELECTABLE_DOC_TYPES)]),
   source: z.string().trim().max(200, "Keep it under 200 characters"),
+  ocr_mode: z.enum(["standard", "handwriting"]),
 })
 export type DocumentMetaValues = z.infer<typeof documentMetaSchema>

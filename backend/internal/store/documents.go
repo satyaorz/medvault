@@ -25,6 +25,7 @@ type Document struct {
 	Error                    *string   `json:"error"`
 	ClassificationConfidence *float64  `json:"classification_confidence"`
 	OCRMethod                *string   `json:"ocr_method"`
+	OCRMode                  string    `json:"ocr_mode"`
 	OCRConfidence            *float64  `json:"ocr_confidence"`
 	PageCount                *int      `json:"page_count"`
 	PendingItems             int       `json:"pending_items"`
@@ -50,7 +51,7 @@ type Step struct {
 
 const documentCols = `d.id::text, d.profile_id::text, d.filename, d.content_type, d.size_bytes, d.title, d.doc_type,
 	d.doc_type_source, to_char(d.doc_date, 'YYYY-MM-DD'), d.source, d.status, d.stage, d.error,
-	d.classification_confidence, d.ocr_method, d.ocr_confidence, d.page_count,
+	d.classification_confidence, d.ocr_method, d.ocr_mode, d.ocr_confidence, d.page_count,
 	(SELECT count(*) FROM extracted_items i WHERE i.document_id = d.id AND i.status = 'needs_review'),
 	(SELECT count(*) FROM extracted_items i WHERE i.document_id = d.id),
 	d.created_at, d.updated_at, d.storage_key, d.doc_date_source`
@@ -59,7 +60,7 @@ func scanDocument(row pgx.Row, extra ...any) (*Document, error) {
 	var d Document
 	dest := []any{&d.ID, &d.ProfileID, &d.Filename, &d.ContentType, &d.SizeBytes, &d.Title, &d.DocType,
 		&d.DocTypeSource, &d.DocDate, &d.Source, &d.Status, &d.Stage, &d.Error,
-		&d.ClassificationConfidence, &d.OCRMethod, &d.OCRConfidence, &d.PageCount,
+		&d.ClassificationConfidence, &d.OCRMethod, &d.OCRMode, &d.OCRConfidence, &d.PageCount,
 		&d.PendingItems, &d.ItemCount, &d.CreatedAt, &d.UpdatedAt, &d.StorageKey, &d.DocDateSource}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return nil, notFound(err)
@@ -70,7 +71,7 @@ func scanDocument(row pgx.Row, extra ...any) (*Document, error) {
 type NewDocument struct {
 	ID, ProfileID, Filename, ContentType, SHA256, StorageKey string
 	SizeBytes                                                int64
-	Title, DocType, DocDate, Source                          *string
+	Title, DocType, DocDate, Source, OCRMode                 *string
 }
 
 // FindDuplicate returns the ID of a document with identical content in the profile.
@@ -95,10 +96,10 @@ func (s *Store) CreateDocument(ctx context.Context, n NewDocument) (*Document, e
 		dateSource = "user"
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO documents
-		(id, profile_id, filename, content_type, size_bytes, sha256, storage_key, title, doc_type, doc_type_source, doc_date, doc_date_source, source)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::date, $12, $13)`,
+		(id, profile_id, filename, content_type, size_bytes, sha256, storage_key, title, doc_type, doc_type_source, doc_date, doc_date_source, source, ocr_mode)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::date, $12, $13, COALESCE($14, 'standard'))`,
 		n.ID, n.ProfileID, n.Filename, n.ContentType, n.SizeBytes, n.SHA256, n.StorageKey,
-		n.Title, docType, typeSource, n.DocDate, dateSource, n.Source)
+		n.Title, docType, typeSource, n.DocDate, dateSource, n.Source, n.OCRMode)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, ErrConflict
@@ -198,7 +199,7 @@ func (s *Store) steps(ctx context.Context, docID string) ([]Step, error) {
 }
 
 type DocumentPatch struct {
-	Title, DocDate, DocType, Source *string
+	Title, DocDate, DocType, Source, OCRMode *string
 }
 
 func (s *Store) UpdateDocument(ctx context.Context, userID, docID string, p DocumentPatch) (*Document, error) {
@@ -209,9 +210,10 @@ func (s *Store) UpdateDocument(ctx context.Context, userID, docID string, p Docu
 			doc_type = COALESCE($5, doc_type),
 			doc_type_source = CASE WHEN $5::text IS NULL THEN doc_type_source ELSE 'user' END,
 			source = COALESCE($6, source),
+			ocr_mode = COALESCE($7, ocr_mode),
 			updated_at = now()
 		FROM profiles p WHERE p.id = d.profile_id AND d.id = $1 AND p.user_id = $2`,
-		docID, userID, p.Title, p.DocDate, p.DocType, p.Source)
+		docID, userID, p.Title, p.DocDate, p.DocType, p.Source, p.OCRMode)
 	if err != nil {
 		return nil, err
 	}
@@ -265,17 +267,17 @@ func (s *Store) ResetForReprocess(ctx context.Context, userID, docID string) (*D
 // ProcessingDocument is what the worker needs to process a document.
 type ProcessingDocument struct {
 	ID, ProfileID, Filename, ContentType, StorageKey string
-	DocType, DocTypeSource, DocDateSource            string
+	DocType, DocTypeSource, DocDateSource, OCRMode   string
 	Title, Source                                    *string
 }
 
 func (s *Store) DocumentForProcessing(ctx context.Context, docID string) (*ProcessingDocument, error) {
 	var d ProcessingDocument
 	err := s.pool.QueryRow(ctx, `SELECT id::text, profile_id::text, filename, content_type, storage_key,
-			doc_type, doc_type_source, doc_date_source, title, source
+			doc_type, doc_type_source, doc_date_source, title, source, ocr_mode
 		FROM documents WHERE id = $1`, docID).
 		Scan(&d.ID, &d.ProfileID, &d.Filename, &d.ContentType, &d.StorageKey,
-			&d.DocType, &d.DocTypeSource, &d.DocDateSource, &d.Title, &d.Source)
+			&d.DocType, &d.DocTypeSource, &d.DocDateSource, &d.Title, &d.Source, &d.OCRMode)
 	if err != nil {
 		return nil, notFound(err)
 	}

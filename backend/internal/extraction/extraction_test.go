@@ -91,7 +91,7 @@ func TestValidateMalformedAndUnknownKind(t *testing.T) {
 	if _, _, _, err := Validate(KindLabResult, json.RawMessage(`{"value":"high"}`), today); err == nil {
 		t.Error("wrong JSON type should error")
 	}
-	if _, _, _, err := Validate("vital_sign", json.RawMessage(`{}`), today); err == nil {
+	if _, _, _, err := Validate("unknown_measurement", json.RawMessage(`{}`), today); err == nil {
 		t.Error("unknown kind should error")
 	}
 }

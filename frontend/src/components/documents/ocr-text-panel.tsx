@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { formatPercent } from "@/lib/format"
 import type { DocumentDetail } from "@/lib/types"
 
-const METHOD_LABELS = { text_layer: "embedded PDF text", tesseract: "Tesseract OCR", mixed: "PDF text + OCR" }
+const METHOD_LABELS = { text_layer: "embedded PDF text", tesseract: "Tesseract OCR", mixed: "PDF text + OCR", handwriting: "local handwriting OCR" }
 
 export function OcrTextPanel({ doc }: { doc: DocumentDetail }) {
   const [copied, setCopied] = useState(false)
@@ -30,7 +30,9 @@ export function OcrTextPanel({ doc }: { doc: DocumentDetail }) {
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <span>
           {doc.ocr_method ? `Read via ${METHOD_LABELS[doc.ocr_method]}` : "Extracted text"}
-          {doc.ocr_confidence !== null ? ` · ${formatPercent(doc.ocr_confidence)} confidence` : ""}
+          {doc.ocr_method === "handwriting"
+            ? " · Check this transcription against the original"
+            : doc.ocr_confidence !== null ? ` · ${formatPercent(doc.ocr_confidence)} confidence` : ""}
           {doc.page_count ? ` · ${doc.page_count} ${doc.page_count === 1 ? "page" : "pages"}` : ""}
         </span>
         <Button variant="outline" size="sm" onClick={copy}>

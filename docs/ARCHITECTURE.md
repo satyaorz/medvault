@@ -106,6 +106,7 @@ erDiagram
     documents ||--o{ processing_steps : logs
     documents ||--o{ extracted_items : yields
     extracted_items ||--o| lab_results : "accepted →"
+    extracted_items ||--o| vital_signs : "accepted →"
     extracted_items ||--o| medication_events : "accepted →"
     extracted_items ||--o| conditions : "accepted →"
     extracted_items ||--o| allergies : "accepted →"
@@ -116,11 +117,21 @@ erDiagram
 
 - Dates of facts are nullable and fall back to the document date at query time,
   so correcting a document's date moves all its facts on the timeline.
-- `medications` is one row per (profile, generic); every prescription mention is
-  a `medication_event`, giving a full dose history. Phase 3 change detection
-  builds on this.
+- `medications` is one row per (profile, generic). Every prescription mention is
+  a `medication_event`, giving a full dose history for record comparisons.
 - Unrecognized lab tests are kept under a `raw:<name>` code rather than being
   dropped.
+
+Record tools read a consistent PostgreSQL snapshot. Alerts are derived from the accepted
+record and explicit OCR statements, so review and document changes update their evidence
+without a separate backfill. The copilot retrieves structured facts first and ranks
+matching OCR excerpts through PostgreSQL full-text search and pgvector when available.
+Doctor summary links store a token digest and an expiry. Recipients see a limited live
+summary. Original documents and copilot access remain protected by profile ownership.
+
+Explicit handwriting mode rasterizes pages for a configured Ollama vision model. Its
+transcription is visible in the document view. Structured facts require review, and OCR
+excerpt search and automatic change alerts exclude its unreviewed transcript.
 
 ## 5. Security & privacy
 

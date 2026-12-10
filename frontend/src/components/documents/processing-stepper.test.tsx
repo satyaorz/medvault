@@ -62,10 +62,11 @@ describe("ProcessingStepper", () => {
 })
 
 describe("diffDocumentPatch", () => {
-  const original = { title: "Blood test", doc_date: "2026-01-12", doc_type: "lab_report" as const, source: "" }
+  const original = { title: "Blood test", doc_date: "2026-01-12", doc_type: "lab_report" as const, source: "", ocr_mode: "standard" as const }
   it("sends only changed fields, clearing to null", () => {
     expect(diffDocumentPatch(original, { ...original })).toEqual({})
     expect(diffDocumentPatch(original, { ...original, title: "", source: " Apollo " })).toEqual({ title: null, source: "Apollo" })
+    expect(diffDocumentPatch(original, { ...original, ocr_mode: "handwriting" })).toEqual({ ocr_mode: "handwriting" })
     expect(diffDocumentPatch(original, { ...original, doc_type: "prescription", doc_date: "" })).toEqual({
       doc_type: "prescription",
       doc_date: null,

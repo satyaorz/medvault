@@ -128,15 +128,30 @@ type fakeAI struct{ extractCalls int }
 
 const labText = "Apollo Diagnostics\nDate: 12/01/2026\nHGB 132 g/L 130-170\nHbA1c 5.8 %\nSerum Zinc 70 ug/dL"
 
-func (f *fakeAI) OCR(context.Context, string, string, []byte) (*aiclient.OCRResult, error) {
+const handwritingText = "Rx\nBP: 120/80 mmHg\nUnverified handwriting excerpt"
+
+func (f *fakeAI) OCR(_ context.Context, _, _, mode string, _ []byte) (*aiclient.OCRResult, error) {
+	if mode == "handwriting" {
+		return &aiclient.OCRResult{Text: handwritingText, PageCount: 1, Method: "handwriting", MeanConfidence: 1}, nil
+	}
 	return &aiclient.OCRResult{Text: labText, PageCount: 1, Method: "text_layer", MeanConfidence: 1}, nil
 }
 func (f *fakeAI) Classify(context.Context, string) (*aiclient.ClassifyResult, error) {
 	return &aiclient.ClassifyResult{DocType: "lab_report", Confidence: 0.93, Method: "rules"}, nil
 }
-func (f *fakeAI) Extract(context.Context, string, string, float64) (*aiclient.ExtractResult, error) {
+func (f *fakeAI) Extract(_ context.Context, text, _ string, _ float64) (*aiclient.ExtractResult, error) {
 	f.extractCalls++
 	s := func(v string) *string { return &v }
+	if text == handwritingText {
+		return &aiclient.ExtractResult{
+			DocType: "prescription", Provider: "rules",
+			Document: aiclient.DocumentMeta{Date: s("2026-01-12"), Facility: s("Unverified facility")},
+			Items: []aiclient.Item{{
+				Kind: "vital_sign", Confidence: 1, Grounded: true, SourceText: s("BP: 120/80 mmHg"),
+				Data: json.RawMessage(`{"code":"blood_pressure","value":120,"diastolic":80}`),
+			}},
+		}, nil
+	}
 	return &aiclient.ExtractResult{
 		DocType: "lab_report", Provider: "rules",
 		Document: aiclient.DocumentMeta{Date: s("2026-01-12"), Facility: s("Apollo Diagnostics")},
@@ -155,7 +170,7 @@ func (f *fakeAI) Extract(context.Context, string, string, float64) (*aiclient.Ex
 			{Kind: "medication", Confidence: 0.97, Grounded: false, SourceText: s("Tab Metformin 500 BD"),
 				Data: json.RawMessage(`{"name_original":"Tab Metformin 500","generic_name":"Metformin","canonical_key":"metformin","dose_value":500,"dose_unit":"mg","frequency_code":"BD"}`)},
 			// Unknown kind and malformed payload are discarded.
-			{Kind: "vital_sign", Confidence: 1, Grounded: true, Data: json.RawMessage(`{}`)},
+			{Kind: "unknown_measurement", Confidence: 1, Grounded: true, Data: json.RawMessage(`{}`)},
 			{Kind: "lab_result", Confidence: 1, Grounded: true, Data: json.RawMessage(`{"value":"oops"}`)},
 		},
 	}, nil

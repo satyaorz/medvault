@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17-alpine
+        image: pgvector/pgvector:1.0.0-pg17-bookworm
         env:
           POSTGRES_USER: medvault
           POSTGRES_PASSWORD: medvault
@@ -49,7 +49,7 @@ jobs:
       - run: pytest -q
         env:
           LLM_PROVIDER: rules
-      - run: python eval/run_eval.py --provider rules
+      - run: python -m eval.run_eval --provider rules
 
   frontend:
     runs-on: ubuntu-latest

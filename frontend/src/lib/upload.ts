@@ -1,5 +1,5 @@
 import { ApiError, notifyUnauthorized, toApiError } from "@/lib/api"
-import type { DocType, ISODate, MedDocument } from "@/lib/types"
+import type { DocType, ISODate, MedDocument, OcrMode } from "@/lib/types"
 
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 export const ACCEPTED_MIME_TYPES = ["application/pdf", "image/png", "image/jpeg", "image/webp"] as const
@@ -29,6 +29,7 @@ export interface UploadMetadata {
   doc_date?: ISODate
   doc_type?: DocType
   source?: string
+  ocr_mode?: OcrMode
 }
 
 export interface UploadHandle {

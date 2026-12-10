@@ -42,7 +42,7 @@ test-web: ## Frontend typecheck, lint and unit tests
 	cd frontend && npm run typecheck && npm run lint && npm test
 
 eval: ## Evaluate extraction accuracy on the labelled dataset (rules provider)
-	cd ai-service && .venv/bin/python eval/run_eval.py --provider rules
+	cd ai-service && .venv/bin/python -m eval.run_eval --provider rules
 
 up: ## Build and run the whole stack in Docker
 	docker compose --profile app up -d --build

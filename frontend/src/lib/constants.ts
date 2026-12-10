@@ -63,6 +63,7 @@ export const STAGE_LABELS: Record<ProcessingStage, string> = {
 
 export const ITEM_KIND_LABELS: Record<ItemKind, string> = {
   lab_result: "Lab result",
+  vital_sign: "Vital sign",
   medication: "Medication",
   diagnosis: "Diagnosis",
   allergy: "Allergy",
@@ -71,13 +72,18 @@ export const ITEM_KIND_LABELS: Record<ItemKind, string> = {
 
 export const ITEM_KIND_PLURALS: Record<ItemKind, string> = {
   lab_result: "Lab results",
+  vital_sign: "Vital signs",
   medication: "Medications",
   diagnosis: "Diagnoses",
   allergy: "Allergies",
   encounter: "Visits & follow-ups",
 }
 
-export const ITEM_KIND_ORDER: ItemKind[] = ["lab_result", "medication", "diagnosis", "allergy", "encounter"]
+export const ITEM_KIND_ORDER: ItemKind[] = ["lab_result", "vital_sign", "medication", "diagnosis", "allergy", "encounter"]
+
+export const VITAL_CODES = ["blood_pressure", "pulse", "weight"] as const
+export const VITAL_LABELS = { blood_pressure: "Blood pressure", pulse: "Pulse", weight: "Weight" } as const
+export const VITAL_UNITS = { blood_pressure: "mmHg", pulse: "bpm", weight: "kg" } as const
 
 export const FREQUENCY_CODES: FrequencyCode[] = ["OD", "BD", "TDS", "QID", "HS", "SOS", "STAT", "WEEKLY"]
 
@@ -127,6 +133,7 @@ export const MEDICATION_STATUS_LABELS: Record<MedicationStatus, string> = {
   active: "Active",
   course_completed: "Course completed",
   not_in_latest: "Not in latest prescription",
+  stop_reported: "Documented stop",
 }
 
 export const DIAGNOSIS_STATUSES: DiagnosisStatus[] = ["active", "resolved", "suspected"]

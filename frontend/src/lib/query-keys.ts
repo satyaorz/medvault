@@ -14,8 +14,12 @@ export const qk = {
   review: (pid: string) => ["profile", pid, "review"] as const,
   timeline: (pid: string) => ["profile", pid, "timeline"] as const,
   labs: (pid: string) => ["profile", pid, "labs"] as const,
+  vitals: (pid: string) => ["profile", pid, "vitals"] as const,
   labSeries: (pid: string, code: string) => ["profile", pid, "labs", code] as const,
   medications: (pid: string) => ["profile", pid, "medications"] as const,
+  insights: (pid: string) => ["profile", pid, "insights"] as const,
+  doctorSummary: (pid: string) => ["profile", pid, "doctor-summary"] as const,
+  summaryShares: (pid: string) => ["profile", pid, "summary-shares"] as const,
   document: (id: string) => ["document", id] as const,
   documentItems: (id: string) => ["document", id, "items"] as const,
 }

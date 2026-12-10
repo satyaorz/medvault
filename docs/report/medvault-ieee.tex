@@ -1,0 +1,222 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\hypersetup{pdftitle={MedVault for Traceable Personal Health Records}}
+
+\title{MedVault for Traceable Personal Health Records}
+
+% Replace the author and affiliation fields before submitting.
+\author{\IEEEauthorblockN{Student Name(s)}
+\IEEEauthorblockA{Department of \textit{[Department]}\\
+\textit{[Institution]}\\
+Semester VII Minor Project \enspace|\enspace Roll No. \textit{[Roll Number(s)]}}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Patients often receive medical results as a mixture of PDFs, scans, and photographs. This report presents MedVault, an AI-assisted personal health record that organizes these documents into a timeline, laboratory trends, medication histories, and vital-sign readings. An asynchronous pipeline reads embedded PDF text or applies optical character recognition, extracts candidate facts, and normalizes names and units. Each fact retains a link to its source. A second validation stage gates access to the structured record, and a review queue allows users to check uncertain results against the original document. The system also surfaces cross-document changes and conflicts, answers supported questions with cited evidence, and creates revocable clinician-summary links. In a rules-only evaluation on 40 labelled synthetic documents, document-type accuracy was 100\%, laboratory and medication $F_1$ scores were 0.976 and 0.986, and 218 of 219 automatically accepted laboratory and medication candidates matched the benchmark definitions. Separate functional checks exercised multilingual OCR, handwriting review, and summary-link revocation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+personal health record, medical document extraction, optical character recognition, human review, data provenance
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+A patient may receive a laboratory panel by email, a prescription on paper, and a discharge summary as a PDF. Reconstructing a timeline requires locating each file and comparing values that may appear under different names or in different units. A personal health record (PHR) gives individuals a way to manage information from several care settings. Established PHR literature identifies patient access, data integration, and privacy as adoption concerns \cite{tang2006}. MedVault addresses the intake problem for documents a user already holds.
+
+The project has three objectives. First, it preserves uploaded files and shows processing progress. Second, it represents comparable facts in consistent units while retaining original values and document evidence. Third, it lets users resolve extraction uncertainty and share a compact view of their record. The intended use is record organization and review.
+
+\section{Technical Background}
+
+Digital PDFs can expose text and word coordinates through PyMuPDF \cite{pymupdf}. Scans and photographs require recognition of visible text. Tesseract provides an OCR engine and supports combining installed language packs \cite{smith2007,tesseractlang}. MedVault uses both approaches and reconstructs table rows from word positions. For explicitly selected handwriting uploads, the service can send raster images to a configured local Ollama model from the Qwen3-VL family \cite{qwen2025}.
+
+Narrative details may reside only in OCR text, while accepted facts support direct questions about measurements, dates, or medications. MedVault combines profile-scoped PostgreSQL full-text retrieval with optional pgvector similarity scoring for OCR excerpts \cite{postgressearch,pgvector}. Source links let users inspect the evidence behind either kind of result.
+
+\section{System Architecture}
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=0.97\textwidth]{architecture.pdf}
+  \caption{MedVault components and data flow. The dashed path shows the worker fetching an original from object storage.}
+  \label{fig:architecture}
+\end{figure*}
+
+Fig.~\ref{fig:architecture} shows the component boundaries. The browser uses a Next.js interface and a same-origin proxy to the Go REST API. The Go API and worker are separate processes that share validation and storage packages. PostgreSQL stores profiles, document metadata, extraction candidates, audit steps, and accepted facts. SeaweedFS provides S3-compatible storage for original files. Redis and Asynq queue processing jobs. A stateless Python service exposes OCR, classification, and extraction through FastAPI.
+
+\subsection{Document Intake and Processing}
+
+The API accepts PDF, PNG, JPEG, and WebP uploads up to 20~MB. It identifies supported file types from their contents and uses a SHA-256 digest to detect duplicate uploads within a profile. After storing the original and registering the queued document, it returns an accepted response. The interface polls for progress while the worker retrieves the file and runs OCR, classification, extraction, and validation. Recoverable failures can be retried. The displayed processing steps identify where a job succeeded or failed.
+
+\subsection{Record Model and Provenance}
+
+A user can maintain separate profiles for family members. Each document belongs to one profile. Extraction candidates are staged as typed items with a document identifier, a source quote, confidence, issues, and a review state. Accepted items populate relational tables for lab results, vital signs, medication events, diagnoses, allergies, and encounters. Derived views join those facts to document dates and source identifiers.
+
+Review decisions update the candidate and its materialized fact in a database transaction. A correction replaces the corresponding fact, and rejection removes it from the structured views. Profile ownership is checked before private records are retrieved. Original files are served through the authorized document route. The local extraction configuration can run without a cloud provider.
+
+\section{Extraction and Validation}
+
+\subsection{Text Recognition and Normalization}
+
+In standard mode, the service uses embedded PDF text when sufficiently populated. It otherwise renders pages and runs Tesseract. Image preparation includes orientation handling, noise filtering, and small-angle deskew. The Docker setup includes English, Hindi, and Telugu language packs. Words are grouped into rows using their coordinates so names, values, units, and ranges remain associated. The classifier distinguishes laboratory reports, prescriptions, discharge summaries, and other documents. A user-provided type takes precedence.
+
+The extraction subsystem can run with deterministic rules or combine the rules with a configured language model. The model transcribes fields, and deterministic transformations interpret them. For example, \texttt{HGB 136 g/L} becomes a hemoglobin value of 13.6~g/dL, and the schedule \texttt{1-0-1} becomes a morning and evening schedule. Laboratory records preserve original values and units alongside normalized values. Reference intervals and flags come from the report or explicit user corrections. A result stays unflagged when the report provides neither a range nor a flag. Blood pressure, pulse, and weight are extracted as separate vital-sign facts.
+
+\subsection{Acceptance and Review}
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=0.86\columnwidth]{acceptance.pdf}
+  \caption{Candidate validation and review routing. The review queue retains proposed fields and OCR evidence.}
+  \label{fig:acceptance}
+\end{figure}
+
+A grounding check compares the candidate's source quote with the OCR text. Confidence accounts for extraction agreement, normalization, grounding, and OCR quality. The Go worker separately validates field types, allowed values, dates, and field relationships. Its automatic acceptance rule can be expressed as
+\begin{equation}
+  A_i = S_i \land G_i \land (C_i \geq 0.85) \land (|I_i| = 0),
+  \label{eq:accept}
+\end{equation}
+where $S_i$ indicates a standard-mode document, $G_i$ indicates grounding, $C_i$ is confidence, and $I_i$ is the combined issue list. Fig.~\ref{fig:acceptance} shows both paths for a validly decoded candidate.
+
+The review interface exposes editable fields, the source quote, and extraction issues. A user can correct and accept the item or reject it. Explicit handwriting mode requires review of every candidate. Its unreviewed transcription is excluded from copilot excerpts and automatic alerts. Lab interpretations carried by older automatic extractions were archived during the upgrade because earlier records stored assumed and printed bounds in the same fields. Measured values and user-reviewed interpretations were preserved.
+
+\section{Record Tools}
+
+\subsection{Longitudinal Views and Change Detection}
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{lab-trend.png}
+  \caption{Hemoglobin history for the fictional demonstration patient. The plot uses g/dL, and the results table retains the original g/L reading.}
+  \label{fig:labtrend}
+\end{figure}
+
+The timeline groups processed documents by date and shows accepted facts and follow-ups. Laboratory trends compare measurements for the same canonical test. Fig.~\ref{fig:labtrend} illustrates their source-linked presentation. A Vitals page shows blood pressure, pulse, and weight readings, and medication history shows current and prior mentions.
+
+Record alerts are derived from the accepted record and explicit source statements. The system identifies changes in recorded regimens, new mentions of medicines or diagnoses, and explicit stop instructions. Omissions from a later prescription are shown for confirmation. A relative movement of at least 10\% between comparable numeric lab results or a change in the recorded flag can trigger a lab alert. This threshold is a software reporting rule.
+
+\begin{figure*}[!t]
+  \centering
+  \begin{minipage}[t]{0.54\textwidth}
+    \vspace{0pt}
+    \centering
+    \includegraphics[width=\linewidth]{review-item.png}\\[-0.3ex]
+    \small (a) Extraction review
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.42\textwidth}
+    \vspace{0pt}
+    \centering
+    \includegraphics[width=\linewidth]{allergy-conflict.png}\\[-0.3ex]
+    \small (b) Allergy conflict
+  \end{minipage}
+  \caption{Review and conflict examples from the application with synthetic patient records. The editable extraction and the two conflicting declarations retain links to the original evidence.}
+  \label{fig:reviewconflict}
+\end{figure*}
+
+Fig.~\ref{fig:reviewconflict} illustrates a source-linked conflict. An accepted extraction lists a penicillin allergy in the discharge summary. A later note states that there are no known allergies. The conflict view displays both statements for comparison.
+
+\subsection{Record Copilot and Clinician Summary}
+
+\begin{figure}[!t]
+  \centering
+  \includegraphics[width=\columnwidth]{record-copilot.png}
+  \caption{The record copilot retrieves a recorded hemoglobin result and cites the originating laboratory report.}
+  \label{fig:copilot}
+\end{figure}
+
+The copilot answers supported questions using structured queries. When free-text retrieval is needed, it ranks profile-scoped OCR excerpts with full-text relevance and optional cosine similarity over hashed lexical features. It returns evidence with a document link, as in Fig.~\ref{fig:copilot}.
+
+Owners can print a clinician summary or create a link with a one-hour, one-day, or seven-day expiry. A recipient sees the latest compact summary for the selected profile. The server stores a token digest, and the public response omits private document identifiers and source URLs. Owners can revoke access from the summary page.
+
+\section{Evaluation}
+
+\subsection{Dataset and Scoring Protocol}
+
+The corpus comprised 40 labelled synthetic documents generated in the repository. It included 14 laboratory reports, 14 prescriptions, eight discharge summaries, and four other documents. The inputs were 20 text-layer PDFs, eight scanned PDFs, eight phone photographs, and four screenshots. The full-corpus run used the rules provider and the English Tesseract pack. Timing covered Python OCR, classification, and extraction.
+
+A laboratory candidate matched when its canonical test code agreed and its numeric reading was within 2\% of the labelled value. Medication matching used canonical medicine key, dose, dose unit, and frequency. Each labelled item could match at most one prediction. Precision \(P\), recall \(R\), and \(F_1=2PR/(P+R)\) were calculated from aggregate true-positive, false-positive, and false-negative counts. Auto-accept precision measures the share of automatically accepted laboratory and medication predictions that matched those definitions.
+
+\subsection{Results}
+
+\begin{table}[!t]
+  \caption{Rules-Only Evaluation by Input Format}
+  \label{tab:results}
+  \centering
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    Input & $N$ & Lab $F_1$ & Med. $F_1$ & Auto $P$ \\
+    \midrule
+    Text-layer PDF & 20 & 1.000 & 1.000 & 1.000 \\
+    Scanned PDF & 8 & 1.000 & 0.938 & 0.972 \\
+    Phone photo & 8 & 0.923 & 1.000 & 1.000 \\
+    Screenshot & 4 & 0.909 & 1.000 & 1.000 \\
+    \midrule
+    Overall & 40 & 0.976 & 0.986 & 0.995 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Table~\ref{tab:results} summarizes the full run. All 40 document types and dates matched their labels. The harness matched 162 lab results and 73 medications. Of 240 laboratory and medication predictions, 219 met the auto-accept criteria and 218 of those matched the labels. The mean time for the measured Python stages was 0.36~s per document on the development host.
+
+The photo and screenshot groups contained laboratory mismatches, and the scanned PDF group contained the medication mismatch. An earlier archived run used the local Llama~3.1~8B provider on a type-balanced subset of six documents. It reported laboratory and medication \(F_1\) scores of 1.000 and 0.875 and a mean time of 38.23~s per document. The difference in sample sizes limits direct comparison with the full-corpus run.
+
+\subsection{Functional Verification}
+
+Automated checks exercised normalization, grounding, API validation, profile authorization, and review persistence. Go integration tests used PostgreSQL with the real API router and processing code. The frontend passed type checking, component tests, and a production build. Browser walkthroughs with synthetic records exercised unit-normalized trends, source-linked allergy conflicts, vital-sign history, cited copilot answers, and summary-link revocation.
+
+A test image containing English, Hindi, and Telugu exercised multilingual OCR. A separate synthetic handwriting-style prescription produced a medicine and vital-sign candidates using the local Qwen3-VL model. All handwriting-derived candidates entered Review. These checks establish behavior for the exercised examples. The quantitative corpus measures laboratory and medication extraction using the matching criteria above.
+
+\section{Limitations and Future Work}
+
+The rules and synthetic corpus were developed within the same project. Familiar labels and layouts may favor the extractor, and the small format groups make their scores sensitive to individual cases. An independent corpus could measure performance on more varied scans, uncommon terminology, and conflicting reports. Separate labels for vital signs, reference intervals, handwriting, and multilingual fields would support broader quantitative evaluation.
+
+Handwriting accuracy depends on legibility and the configured vision model. Multilingual OCR transcribes the original script, while structured extraction depends on the labels and layouts recognized by the pipeline. The current copilot applies defined query patterns and bounded excerpt retrieval. A future usability study could examine whether source links and the review workflow help users identify errors and answer practical questions about their records.
+
+\section{Conclusion}
+
+MedVault brings original files and reviewed facts into a single source-linked personal health record. Deterministic normalization, backend validation, and human review make the extraction process inspectable. On the synthetic benchmark, the rules pipeline achieved $F_1$ scores of 0.976 for laboratory values and 0.986 for medications. Functional verification demonstrated source-linked trends, alerts, vital-sign views, cited answers, and time-limited sharing.
+
+\begin{thebibliography}{00}
+
+\bibitem{tang2006}
+P. C. Tang, J. S. Ash, D. W. Bates, J. M. Overhage, and D. Z. Sands,
+\textquotedblleft Personal health records: Definitions, benefits, and strategies for overcoming barriers to adoption,\textquotedblright{}
+\emph{J. Am. Med. Inform. Assoc.}, vol. 13, no. 2, pp. 121--126, 2006,
+doi: \href{https://doi.org/10.1197/jamia.M2025}{10.1197/jamia.M2025}.
+
+\bibitem{pymupdf}
+Artifex Software, \textquotedblleft Page: Extracting and searching text,\textquotedblright{} \emph{PyMuPDF Documentation}.
+[Online]. Available: \url{https://pymupdf.readthedocs.io/en/latest/classes/page/text.html}
+
+\bibitem{smith2007}
+R. Smith, \textquotedblleft An overview of the Tesseract OCR engine,\textquotedblright{} in \emph{Proc. 9th Int. Conf. Document Analysis and Recognition}, 2007, pp. 629--633,
+doi: \href{https://doi.org/10.1109/ICDAR.2007.4376991}{10.1109/ICDAR.2007.4376991}.
+
+\bibitem{tesseractlang}
+Tesseract OCR Project, \textquotedblleft Command line usage,\textquotedblright{} \emph{Tesseract User Manual}.
+[Online]. Available: \url{https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html}
+
+\bibitem{qwen2025}
+S. Bai \emph{et al.}, \textquotedblleft Qwen3-VL technical report,\textquotedblright{} arXiv:2511.21631, 2025.
+[Online]. Available: \url{https://arxiv.org/abs/2511.21631}
+
+\bibitem{postgressearch}
+PostgreSQL Global Development Group, \textquotedblleft Full text search,\textquotedblright{} \emph{PostgreSQL 17 Documentation}.
+[Online]. Available: \url{https://www.postgresql.org/docs/17/textsearch.html}
+
+\bibitem{pgvector}
+pgvector contributors, \textquotedblleft pgvector: Open-source vector similarity search for Postgres.\textquotedblright{}
+[Online]. Available: \url{https://github.com/pgvector/pgvector}
+
+\end{thebibliography}
+\end{document}

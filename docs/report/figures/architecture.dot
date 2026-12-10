@@ -1,0 +1,23 @@
+digraph MedVault {
+    graph [layout=neato, overlap=true, splines=true, outputorder=edgesfirst, bgcolor="white", pad=0.14];
+    node [shape=box, style="rounded,filled", fillcolor="#EDF6F7", color="#426371",
+          penwidth=1.2, fontname="Helvetica", fontsize=13, height=0.68, width=1.82, fixedsize=true];
+    edge [color="#476474", fontcolor="#273E4D", fontname="Helvetica", fontsize=11, arrowsize=0.65];
+
+    web [pos="75,181!", label="Next.js web app\nBrowser interface"];
+    api [pos="277,181!", label="Go REST API\nProfiles and review"];
+    store [pos="510,247!", label="SeaweedFS / S3\nOriginal documents", fillcolor="#F0F3F7"];
+    db [pos="510,151!", label="PostgreSQL\nRecords and review", fillcolor="#F0F3F7"];
+    queue [pos="277,58!", label="Redis / Asynq\nProcessing queue", fillcolor="#F0F3F7"];
+    worker [pos="510,58!", label="Go worker\nJob execution"];
+    ai [pos="715,58!", label="Python AI service\nOCR and extraction"];
+
+    web -> api [label="same-origin API"];
+    api -> store [label="store originals"];
+    api -> db [label="query and update"];
+    api -> queue [label="enqueue"];
+    queue -> worker [label="dispatch"];
+    worker -> ai [label="OCR and fields"];
+    worker -> db [label="commit"];
+    worker:e -> store:e [style=dashed, constraint=false, pos="s,575,67 e,575,242 580,68 630,90 638,211 580,241"];
+}

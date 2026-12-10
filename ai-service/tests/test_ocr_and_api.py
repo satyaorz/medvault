@@ -135,3 +135,51 @@ def test_extract_unknown_doc_type_is_classified_first():
 
 def test_extract_rejects_invalid_doc_type():
     assert client.post("/extract", json={"text": "x", "doc_type": "xray"}).status_code == 422
+
+
+def test_handwriting_uses_vision_even_when_pdf_has_a_text_layer(monkeypatch):
+    import base64
+    import json
+
+    import httpx
+
+    monkeypatch.setenv("OCR_HANDWRITING_MODEL", "local-test-model")
+
+    def pretend_ollama(request):
+        body = json.loads(request.content)
+        assert request.url.path == "/api/chat"
+        assert body["model"] == "local-test-model"
+        photo = Image.open(io.BytesIO(base64.b64decode(body["messages"][0]["images"][0])))
+        assert photo.format == "JPEG"
+        return httpx.Response(200, json={"message": {"content": "Rx\nBP 120/80"}})
+
+    original_client = httpx.Client
+    monkeypatch.setattr("app.ocr.httpx.Client", lambda **options: original_client(
+        transport=httpx.MockTransport(pretend_ollama), **options
+    ))
+    pdf = _text_pdf(["A printed header with enough words to count as a PDF text layer"])
+    response = client.post("/ocr", data={"mode": "handwriting"}, files={"file": ("r.pdf", pdf, "application/pdf")})
+    assert response.status_code == 200
+    assert response.json()["method"] == "handwriting"
+    assert response.json()["text"] == "Rx\nBP 120/80"
+
+
+def test_handwriting_unconfigured_returns_service_unavailable(monkeypatch):
+    monkeypatch.delenv("OCR_HANDWRITING_MODEL", raising=False)
+    response = client.post(
+        "/ocr", data={"mode": "handwriting"},
+        files={"file": ("r.png", _image_png(["Rx"]), "image/png")},
+    )
+    assert response.status_code == 503
+
+
+def test_multilingual_vital_readings_keep_the_original_quotes():
+    text = "रक्तचाप १२०/८०   नाड़ी ७२\nబరువు ౬౮ kg\nWeight: 150 lbs\nTarget weight: 75 kg"
+    response = client.post("/extract", json={"text": text, "doc_type": "prescription"})
+    assert response.status_code == 200
+    readings = [item for item in response.json()["items"] if item["kind"] == "vital_sign"]
+    assert [(r["data"]["code"], r["data"]["value"]) for r in readings] == [
+        ("blood_pressure", 120), ("pulse", 72), ("weight", 68), ("weight", 68.039),
+    ]
+    assert readings[0]["data"]["diastolic"] == 80
+    assert all(r["grounded"] and r["source_text"] in text for r in readings)

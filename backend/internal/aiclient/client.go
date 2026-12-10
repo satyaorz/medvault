@@ -83,15 +83,20 @@ func (e *Error) Error() string {
 
 // Permanent reports whether retrying cannot help (bad input rather than an outage).
 func (e *Error) Permanent() bool {
-	return e.Status == http.StatusUnsupportedMediaType || e.Status == http.StatusUnprocessableEntity
+	return e.Status == http.StatusUnsupportedMediaType || e.Status == http.StatusUnprocessableEntity || e.Status == http.StatusRequestEntityTooLarge
 }
 
-func (c *Client) OCR(ctx context.Context, filename, contentType string, data []byte) (*OCRResult, error) {
+func (c *Client) OCR(ctx context.Context, filename, contentType, mode string, data []byte) (*OCRResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
+	if mode != "" && mode != "standard" {
+		if err := mw.WriteField("mode", mode); err != nil {
+			return nil, err
+		}
+	}
 	h := make(textproto.MIMEHeader)
 	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, filename))
 	h.Set("Content-Type", contentType)

@@ -1,0 +1,15 @@
+digraph Acceptance {
+    graph [layout=neato, overlap=true, splines=true, outputorder=edgesfirst, bgcolor="white", pad=0.10];
+    node [shape=box, style="rounded,filled", fillcolor="#EDF6F7", color="#426371",
+          penwidth=1.1, fontname="Helvetica", fontsize=11, height=0.48, width=2.32];
+    edge [color="#476474", fontcolor="#273E4D", fontname="Helvetica", fontsize=10, arrowsize=0.65];
+    staged [pos="136,236!", label="Candidate with OCR source quote"];
+    validate [pos="136,184!", label="Normalize and validate fields"];
+    gate [shape=diamond, pos="136,119!", label="Eligible for\nauto-accept?", fillcolor="#F0F3F7", height=0.78, width=1.86];
+    accepted [pos="69,33!", label="Accepted\nStructured record", width=1.45];
+    review [pos="212,33!", label="Review queue\nCorrect, accept, or reject", width=1.75, fillcolor="#FFF3E1"];
+    staged -> validate;
+    validate -> gate;
+    gate -> accepted [label="yes"];
+    gate -> review [label="review required"];
+}

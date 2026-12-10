@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 
 from app.config import get_settings
 from app.extract.pipeline import classify, extract, llm_status
-from app.ocr import UnreadableFile, UnsupportedFileType, run_ocr
+from app.ocr import HandwritingPageLimit, OCRUnavailable, UnreadableFile, UnsupportedFileType, run_ocr
 from app.schemas import (
     ClassifyRequest,
     ClassifyResponse,
@@ -45,7 +46,7 @@ def health() -> HealthResponse:
 
 
 @app.post("/ocr", response_model=OCRResponse)
-def ocr(file: UploadFile = File(...)) -> OCRResponse:
+def ocr(file: UploadFile = File(...), mode: Literal["standard", "handwriting"] = Form("standard")) -> OCRResponse:
     settings = get_settings()
     data = file.file.read(settings.max_upload_bytes + 1)
     if len(data) > settings.max_upload_bytes:
@@ -53,11 +54,15 @@ def ocr(file: UploadFile = File(...)) -> OCRResponse:
     if not data:
         raise HTTPException(status_code=422, detail="empty file")
     try:
-        result = run_ocr(data)
+        result = run_ocr(data, handwriting=mode == "handwriting")
     except UnsupportedFileType as exc:
         raise HTTPException(status_code=415, detail=str(exc)) from exc
     except UnreadableFile as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except HandwritingPageLimit as exc:
+        raise HTTPException(status_code=413, detail="Handwriting OCR accepts PDFs with up to three pages.") from exc
+    except OCRUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return OCRResponse(
         text=result.text,
         page_count=result.page_count,

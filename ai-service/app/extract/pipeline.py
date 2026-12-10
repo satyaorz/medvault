@@ -20,6 +20,7 @@ from app.config import Settings, get_settings
 from app.extract.anthropic_provider import AnthropicProvider
 from app.extract.ollama import OllamaProvider
 from app.extract.rules import _NO_ALLERGY as NO_ALLERGY
+from app.extract.vitals import extract_vitals
 from app.extract.rules import extract_rules
 from app.normalize.dates import parse_date, resolve_relative
 from app.normalize.grounding import GroundingIndex
@@ -132,14 +133,23 @@ class _Candidate:
 def _lab_candidates(raw: RawExtraction, base_default: float) -> list[_Candidate]:
     out = []
     for lab in raw.lab_results:
+        citation = GroundingIndex(lab.source_text or "")
+        reference, flag = lab.reference_range_as_written, lab.flag_as_written
+        evidence_issues = []
+        if reference and not citation.contains(reference):
+            reference = None
+            evidence_issues.append("reference range was not found in the source quote")
+        if flag and not citation.contains(flag):
+            flag = None
+            evidence_issues.append("lab flag was not found in the source quote")
         norm = normalize_lab(lab.test_name_as_written, lab.value_as_written, lab.unit_as_written,
-                             lab.reference_range_as_written, lab.flag_as_written)
+                             reference, flag)
         if norm is None:
             continue
         key_code = norm.data["canonical_code"] or "raw:" + norm_key(norm.data["test_name_original"])
         key = f"lab|{key_code}|{norm.data['value'] if norm.data['value'] is not None else norm.data['value_text']}"
         out.append(_Candidate("lab_result", norm.data, lab.source_text, lab.extractor_confidence or base_default,
-                              norm.ceiling, norm.issues, key))
+                              norm.ceiling, norm.issues + evidence_issues, key))
     return out
 
 
@@ -290,9 +300,13 @@ def extract(text: str, doc_type: str, ocr_confidence: float = 1.0, provider_name
         candidates = candidates + [rc for rc in rules_cands if rc.key not in llm_keys and rc.ident not in llm_idents]
 
     index = GroundingIndex(text)
+    for vital, source in extract_vitals(text):
+        key = "|".join(str(vital[field]) for field in ("code", "value", "diastolic"))
+        base = 0.96 if doc_type != "other" else 0.8
+        candidates.append(_Candidate("vital_sign", vital, source, base, 1.0, [], "vital|" + key))
     items: list[ExtractedItem] = []
     seen: set[str] = set()
-    allowed = _FOCUS_KINDS[doc_type]
+    allowed = _FOCUS_KINDS[doc_type] | {"vital_sign"}
     for cand in candidates:
         if cand.kind not in allowed or cand.key in seen:
             continue

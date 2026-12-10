@@ -7,6 +7,8 @@
 import type {
   ApiErrorBody,
   ApiErrorCode,
+  CopilotAnswer,
+  DoctorSummary,
   DocumentDetail,
   DocumentListQuery,
   DocumentPatch,
@@ -20,9 +22,12 @@ import type {
   Profile,
   ProfileInput,
   ProfileSummary,
+  RecordInsights,
   ReviewItem,
+  SummaryShare,
   TimelineEvent,
   User,
+  VitalReading,
 } from "@/lib/types"
 
 export class ApiError extends Error {
@@ -215,4 +220,21 @@ export const api = {
 
   medications: (pid: string) =>
     request<{ current: Medication[]; past: Medication[] }>(`/profiles/${pid}/medications`),
+  vitals: (pid: string) =>
+    request<{ readings: VitalReading[] }>(`/profiles/${pid}/vitals`).then((r) => r.readings),
+
+  insights: (pid: string) => request<RecordInsights>(`/profiles/${pid}/insights`),
+  askRecords: (pid: string, question: string) =>
+    request<CopilotAnswer>(`/profiles/${pid}/copilot`, { method: "POST", body: { question } }),
+  doctorSummary: (pid: string) => request<DoctorSummary>(`/profiles/${pid}/doctor-summary`),
+  summaryShares: {
+    list: (pid: string) =>
+      request<{ shares: SummaryShare[] }>(`/profiles/${pid}/summary-shares`).then((r) => r.shares),
+    create: (pid: string, hours: number) =>
+      request<SummaryShare & { token: string }>(`/profiles/${pid}/summary-shares`, { method: "POST", body: { hours } }),
+    revoke: (pid: string, id: string) =>
+      request<null>(`/profiles/${pid}/summary-shares/${id}`, { method: "DELETE" }),
+    open: (token: string, signal?: AbortSignal) =>
+      request<DoctorSummary>("/shared-summary", { method: "POST", body: { token }, signal, skipAuthRedirect: true }),
+  },
 }

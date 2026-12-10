@@ -5,6 +5,7 @@ import { useState } from "react"
 
 import { MedicationHistory } from "@/components/medications/medication-history"
 import { SchedulePills } from "@/components/medications/schedule-pills"
+import { RecordSources } from "@/components/record-tools/record-sources"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -18,6 +19,7 @@ const STATUS_STYLES: Record<MedicationStatus, string> = {
   active: "bg-success/10 text-success border-success/20",
   course_completed: "bg-muted text-muted-foreground border-border",
   not_in_latest: "bg-warning/15 text-warning-foreground dark:text-warning border-warning/30",
+  stop_reported: "bg-muted text-muted-foreground border-border",
 }
 
 export function MedicationStatusBadge({ status }: { status: MedicationStatus }) {
@@ -61,6 +63,7 @@ export function MedicationCard({ medication, profileId }: { medication: Medicati
             Not in your latest prescription — confirm with your doctor whether it was stopped.
           </p>
         ) : null}
+        {medication.stop_source ? <RecordSources profileId={profileId} sources={[medication.stop_source]} /> : null}
 
         <div className="space-y-2 text-sm">
           {freq || m.frequency_code ? (

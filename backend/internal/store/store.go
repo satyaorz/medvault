@@ -24,6 +24,11 @@ type Store struct {
 	Today func() time.Time
 }
 
+// recordQuerier lets record reads share a consistent snapshot when combined.
+type recordQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
 func New(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool, Today: func() time.Time {
 		y, m, d := time.Now().Date()

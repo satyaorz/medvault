@@ -105,7 +105,7 @@ func (s *Server) uploadDocument(w http.ResponseWriter, r *http.Request) {
 	doc, err := s.Store.CreateDocument(r.Context(), store.NewDocument{
 		ID: id, ProfileID: pid, Filename: cleanFilename(header.Filename, ext), ContentType: contentType,
 		SHA256: sha, StorageKey: key, SizeBytes: int64(len(data)),
-		Title: meta["title"], DocType: meta["doc_type"], DocDate: meta["doc_date"], Source: meta["source"],
+		Title: meta["title"], DocType: meta["doc_type"], DocDate: meta["doc_date"], Source: meta["source"], OCRMode: meta["ocr_mode"],
 	})
 	if err != nil {
 		s.deleteObjects(r, key)
@@ -135,7 +135,7 @@ func writeDuplicate(w http.ResponseWriter, existingID string) {
 // uploadMeta extracts and validates the optional form fields.
 func uploadMeta(f *multipart.Form) (map[string]*string, map[string]string) {
 	meta, fields := map[string]*string{}, map[string]string{}
-	for _, k := range []string{"title", "doc_type", "doc_date", "source"} {
+	for _, k := range []string{"title", "doc_type", "doc_date", "source", "ocr_mode"} {
 		if vs := f.Value[k]; len(vs) > 0 {
 			if v := strings.TrimSpace(vs[0]); v != "" {
 				meta[k] = &v
@@ -147,6 +147,9 @@ func uploadMeta(f *multipart.Form) (map[string]*string, map[string]string) {
 }
 
 func validateDocMeta(meta map[string]*string, fields map[string]string) {
+	if v := meta["ocr_mode"]; v != nil && *v != "standard" && *v != "handwriting" {
+		fields["ocr_mode"] = "must be standard or handwriting"
+	}
 	if v := meta["doc_type"]; v != nil && !docTypes[*v] {
 		fields["doc_type"] = "must be prescription, lab_report, discharge_summary or other"
 	}
@@ -272,11 +275,13 @@ func (s *Server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		DocDate *string `json:"doc_date"`
 		DocType *string `json:"doc_type"`
 		Source  *string `json:"source"`
+		OCRMode *string `json:"ocr_mode"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	meta := map[string]*string{"title": trimPtr(in.Title), "doc_date": trimPtr(in.DocDate), "doc_type": trimPtr(in.DocType), "source": trimPtr(in.Source)}
+	meta := map[string]*string{"title": trimPtr(in.Title), "doc_date": trimPtr(in.DocDate), "doc_type": trimPtr(in.DocType),
+		"source": trimPtr(in.Source), "ocr_mode": trimPtr(in.OCRMode)}
 	fields := map[string]string{}
 	validateDocMeta(meta, fields)
 	if len(fields) > 0 {
@@ -284,7 +289,7 @@ func (s *Server) updateDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := s.Store.UpdateDocument(r.Context(), userID(r), chi.URLParam(r, "documentID"), store.DocumentPatch{
-		Title: meta["title"], DocDate: meta["doc_date"], DocType: meta["doc_type"], Source: meta["source"],
+		Title: meta["title"], DocDate: meta["doc_date"], DocType: meta["doc_type"], Source: meta["source"], OCRMode: meta["ocr_mode"],
 	})
 	if err != nil {
 		s.writeStoreError(w, r, err, "document")

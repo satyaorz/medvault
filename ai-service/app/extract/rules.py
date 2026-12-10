@@ -296,7 +296,9 @@ _DX_HEADER = re.compile(
 )
 _KCO = re.compile(r"\b(?:k/c/o|kco|known case of)\s*[:\-]?\s*(.+)$", re.I)
 _SECTION_HEADER = re.compile(r"^\s*[A-Za-z][A-Za-z /&()]{2,40}\s*:\s*", re.I)
-_NO_ALLERGY = re.compile(r"\b(nkda|nkfa|no known (?:drug )?allerg|nil|none|no allerg|not known)\b", re.I)
+_NO_ALLERGY = re.compile(
+    r"\b(?:nka|nkda|nkfa|no (?:known )?(?:(?:drug|food) )?allerg(?:y|ies)|nil|none|not known)\b", re.I
+)
 _ALLERGY_HEADER = re.compile(r"^\s*(?:known\s+)?(?:drug\s+)?allerg(?:y|ies)(?:\s+to)?\s*[:\-]\s*(.*)$", re.I)
 _ALLERGIC_TO = re.compile(r"\ballergic to\s+(.+?)(?:\.|$)", re.I)
 

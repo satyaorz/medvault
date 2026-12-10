@@ -28,6 +28,8 @@ class Settings:
     max_pdf_pages: int
     tesseract_cmd: str
     tesseract_timeout: float
+    tesseract_languages: str
+    handwriting_model: str
 
     @staticmethod
     def from_env() -> "Settings":
@@ -44,6 +46,8 @@ class Settings:
             max_pdf_pages=int(_env("MAX_PDF_PAGES", "30")),
             tesseract_cmd=_env("TESSERACT_CMD", "tesseract"),
             tesseract_timeout=float(_env("TESSERACT_TIMEOUT", "120")),
+            tesseract_languages=_env("TESSERACT_LANGUAGES", "eng"),
+            handwriting_model=os.environ.get("OCR_HANDWRITING_MODEL", "").strip(),
         )
 
 

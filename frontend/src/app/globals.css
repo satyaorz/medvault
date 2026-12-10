@@ -150,3 +150,36 @@
     @apply font-sans;
   }
 }
+@media print {
+  body:has(.doctor-summary-sheet) {
+    background: white;
+  }
+
+  body:has(.doctor-summary-sheet) [data-slot="sidebar"],
+  body:has(.doctor-summary-sheet) [data-slot="sidebar-inset"] > :not(main),
+  body:has(.doctor-summary-sheet) [data-sidebar="trigger"] {
+    display: none !important;
+  }
+
+  body:has(.doctor-summary-sheet) main {
+    max-width: none;
+    padding: 0;
+  }
+
+  .doctor-summary-sheet {
+    background: white;
+    border: 0;
+    color: black;
+    padding: 0;
+    --muted-foreground: #454545;
+    --border: #a3a3a3;
+  }
+
+  .doctor-summary-sections {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .doctor-summary-sections section {
+    break-inside: avoid;
+  }
+}

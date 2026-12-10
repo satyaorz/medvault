@@ -30,7 +30,8 @@ file ──► /ocr ──► text ──► /classify ──► doc_type ──
 * `app/data/lab_tests.json` — 49 tests (CBC, diabetes, lipids, kidney, liver, thyroid,
   electrolytes, vitamins, iron, CRP) with ~400 aliases, canonical units, unit conversions
   (g/L→g/dL, mmol/L→mg/dL per analyte, µmol/L, IFCC mmol/mol→% HbA1c, `/cumm`, `lakhs/cumm`,
-  nmol/L…), typical reference ranges and plausibility windows.
+  nmol/L…) and plausibility windows for extraction review. Lab flags use the reported range
+  or a flag printed on the report.
 * `app/data/medicines.json` — 140 Indian brand families (~350 brand spellings) → generics,
   including combinations (`Augmentin` → amoxicillin+clavulanate, `Pan-D` →
   domperidone+pantoprazole), plus 86 generic names.
@@ -48,7 +49,7 @@ curl -F file=@eval/demo/04_2026-05-21_sunrise_blood_test.pdf localhost:8000/ocr
 ```
 
 Docker: `docker build -t medvault-ai . && docker run -p 8000:8000 medvault-ai`
-(the image includes Tesseract).
+(the image includes English, Hindi, and Telugu Tesseract packs).
 
 ### Configuration (environment variables)
 
@@ -63,6 +64,8 @@ Docker: `docker build -t medvault-ai . && docker run -p 8000:8000 medvault-ai`
 | `LLM_MAX_CHARS` | `12000` | OCR text sent to a local LLM (head + tail kept). |
 | `LLM_BUDGET_SECONDS` | `180` | Skip the local LLM when its estimated generation time is longer. |
 | `MAX_UPLOAD_MB` / `MAX_PDF_PAGES` | `25` / `30` | Input limits. |
+| `TESSERACT_LANGUAGES` | `eng` native, `eng+hin+tel` in Compose | Installed language codes to recognize together. Language order is significant. |
+| `OCR_HANDWRITING_MODEL` | Unset | Local Ollama vision model for explicit handwriting requests, such as `qwen3-vl:2b`. |
 
 ## Tests
 
@@ -99,9 +102,9 @@ second lab printing g/L and mmol/L, a phone photo, a pharmacy bill and a follow-
 
 ## Limitations
 
-* Tesseract is configured for English only; handwritten prescriptions are out of scope.
+* Printed multilingual OCR accuracy depends on the installed packs and image quality.
+* Handwriting mode uses a local vision model. Its output requires review before it enters the record.
 * Synthetic documents are cleaner than real-world ones; real scans will score lower.
-* Reference ranges are only those printed on the report; no age/sex-specific defaults.
-* Vitals (BP, pulse, weight) are not extracted.
+* Blood pressure, pulse, and weight need recognizable labels. Weight also needs a unit.
 * On a 4 GB laptop GPU, llama3.1:8b needs ~40–100 s per document; long lab panels are
   routed to the rules path by the latency budget. A cloud model (Anthropic) has no such limit.

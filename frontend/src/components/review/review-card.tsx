@@ -3,7 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod"
 import { AlertTriangle, Check, FileText, Loader2, X } from "lucide-react"
 import Link from "next/link"
-import { useForm, type FieldValues, type UseFormReturn } from "react-hook-form"
+import { useForm, useWatch, type FieldValues, type UseFormReturn } from "react-hook-form"
 import { toast } from "sonner"
 
 import { ConfidenceBadge, FlagBadge, GroundedBadge } from "@/components/common/badges"
@@ -27,6 +27,9 @@ import {
   MEDICATION_FORMS,
   TIMINGS,
   TIMING_LABELS,
+  VITAL_CODES,
+  VITAL_LABELS,
+  VITAL_UNITS,
 } from "@/lib/constants"
 import { documentTitle, formatDate } from "@/lib/format"
 import { summarizeItem } from "@/lib/items"
@@ -37,12 +40,26 @@ import {
   toFormValues,
   type FormValuesByKind,
 } from "@/lib/review-forms"
-import type { ItemKind, ReviewItem } from "@/lib/types"
+import type { ItemKind, ReviewItem, VitalCode } from "@/lib/types"
 
 type ItemOf<K extends ItemKind> = Extract<ReviewItem, { kind: K }>
 
 const options = <T extends string>(values: readonly T[], labels: Record<T, string>) =>
   values.map((value) => ({ value, label: labels[value] }))
+
+function VitalFields({ form, idPrefix }: { form: UseFormReturn<FieldValues>; idPrefix: string }) {
+  const code = useWatch({ control: form.control, name: "code" }) as VitalCode
+  const p = { form, idPrefix }
+  const unit = VITAL_UNITS[code]
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <SelectInput {...p} name="code" label="Vital sign" options={options(VITAL_CODES, VITAL_LABELS)} />
+      <TextInput {...p} name="measured_at" label="Measured on" type="date" />
+      <TextInput {...p} name="value" label={code === "blood_pressure" ? "Systolic (mmHg)" : unit ? `Value (${unit})` : "Value"} inputMode="decimal" />
+      {code === "blood_pressure" ? <TextInput {...p} name="diastolic" label="Diastolic (mmHg)" inputMode="decimal" /> : null}
+    </div>
+  )
+}
 
 function KindFields({ kind, form, idPrefix }: { kind: ItemKind; form: UseFormReturn<FieldValues>; idPrefix: string }) {
   const p = { form, idPrefix }
@@ -83,6 +100,8 @@ function KindFields({ kind, form, idPrefix }: { kind: ItemKind; form: UseFormRet
           <TextAreaInput {...p} name="instructions" label="Instructions" className="sm:col-span-2" />
         </div>
       )
+    case "vital_sign":
+      return <VitalFields form={form} idPrefix={idPrefix} />
     case "diagnosis":
       return (
         <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">

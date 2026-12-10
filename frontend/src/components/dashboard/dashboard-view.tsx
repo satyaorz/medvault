@@ -19,6 +19,7 @@ import { ErrorState } from "@/components/common/error-state"
 import { PageHeader } from "@/components/common/page-header"
 import { TrendIndicator } from "@/components/common/trend-indicator"
 import { UploadDialog } from "@/components/documents/upload-dialog"
+import { ConflictNotice } from "@/components/record-tools/insights-view"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -97,6 +98,7 @@ function DashboardContent({ data, profileId }: { data: ProfileSummary; profileId
   return (
     <div className="space-y-6">
       {counts.documents === 0 ? <Welcome profileId={profileId} name={data.profile.name} /> : null}
+      {counts.documents > 0 ? <ConflictNotice profileId={profileId} /> : null}
 
       {counts.pending_review > 0 ? (
         <div className="flex flex-col gap-3 rounded-xl border border-warning/30 bg-warning/10 p-4 sm:flex-row sm:items-center sm:justify-between">

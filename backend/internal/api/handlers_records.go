@@ -105,3 +105,12 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, sum)
 }
+
+func (s *Server) vitals(w http.ResponseWriter, r *http.Request) {
+	readings, err := s.Store.Vitals(r.Context(), userID(r), chi.URLParam(r, "profileID"))
+	if err != nil {
+		s.writeStoreError(w, r, err, "profile")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"readings": readings})
+}

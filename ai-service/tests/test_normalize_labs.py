@@ -122,12 +122,20 @@ def test_missing_unit_assumes_canonical_with_issue():
     assert any("unit missing" in issue for issue in result.issues)
 
 
-def test_missing_reference_range_falls_back_to_typical_range():
-    from app.normalize.labs import normalize_lab
-
+def test_missing_reference_range_preserves_only_explicit_flags():
     result = normalize_lab("Potassium", "3.2", "mmol/L", range_raw=None)
-    assert result.data["reference_low"] is not None
-    assert result.data["flag"] == "low"
+    assert result.data["reference_low"] is None
+    assert result.data["reference_high"] is None
+    assert result.data["flag"] is None
+    flagged = normalize_lab("Potassium", "3.2", "mmol/L", flag_raw="L")
+    assert flagged.data["flag"] == "low"
+
+
+def test_disagreement_between_printed_flag_and_range_needs_review():
+    result = normalize_lab("Potassium", "3.2", "mmol/L", range_raw="3.5 - 5.0", flag_raw="H")
+    assert result.data["flag"] == "high"
+    assert result.ceiling < 0.85
+    assert any("printed flag" in issue for issue in result.issues)
 
 
 def test_qualitative_result_keeps_value_original_numeric_or_null():

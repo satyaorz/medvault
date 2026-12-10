@@ -54,6 +54,7 @@ func (s *Server) Routes() http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/health", s.health)
+		r.Post("/shared-summary", s.sharedSummary)
 
 		r.Route("/auth", func(r chi.Router) {
 			r.With(s.rateLimit).Post("/register", s.register)
@@ -79,7 +80,14 @@ func (s *Server) Routes() http.Handler {
 				r.Get("/timeline", s.timeline)
 				r.Get("/labs", s.labs)
 				r.Get("/labs/{code}", s.labSeries)
+				r.Get("/vitals", s.vitals)
 				r.Get("/medications", s.medications)
+				r.Get("/insights", s.insights)
+				r.Post("/copilot", s.askRecords)
+				r.Get("/doctor-summary", s.doctorSummary)
+				r.Get("/summary-shares", s.summaryShares)
+				r.Post("/summary-shares", s.createSummaryShare)
+				r.With(validUUIDParam("shareID")).Delete("/summary-shares/{shareID}", s.revokeSummaryShare)
 			})
 
 			r.Route("/documents/{documentID}", func(r chi.Router) {

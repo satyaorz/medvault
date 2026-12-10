@@ -16,7 +16,7 @@ _DASHES = str.maketrans({"–": "-", "—": "-", "−": "-", "|": " "})
 
 def _norm(text: str) -> str:
     text = re.sub(r"\s+", " ", text.translate(_DASHES).lower())
-    return re.sub(r"\s*([-:/(),])\s*", r"\1", text).strip()
+    return re.sub(r"\s*([-:/(),<>=≤≥])\s*", r"\1", text).strip()
 
 
 class GroundingIndex:
@@ -54,3 +54,12 @@ class GroundingIndex:
     def grounded(self, snippet: str | None) -> tuple[bool, float]:
         value = self.score(snippet)
         return value >= GROUNDING_THRESHOLD, value
+
+    def contains(self, fragment: str) -> bool:
+        """Check a specific quoted field, with word boundaries and normalized spacing."""
+        needle = _norm(fragment)
+        if not needle:
+            return False
+        left = r"(?<!\w)" if needle[0].isalnum() else ""
+        right = r"(?!\w)" if needle[-1].isalnum() else ""
+        return bool(re.search(left + re.escape(needle) + right, self.text))

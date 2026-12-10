@@ -13,6 +13,7 @@ import {
   FREQUENCY_CODES,
   MEDICATION_FORMS,
   TIMINGS,
+  VITAL_CODES,
 } from "@/lib/constants"
 import { parseSchedule } from "@/lib/format"
 import { optionalIsoDate } from "@/lib/validation"
@@ -27,6 +28,7 @@ import type {
   LabFlag,
   LabResultData,
   MedicationData,
+  VitalSignData,
 } from "@/lib/types"
 
 /** Radix Select can't hold "" — this sentinel means "not specified". */
@@ -64,6 +66,19 @@ export const labFormSchema = z
     path: ["reference_high"],
   })
 export type LabFormValues = z.infer<typeof labFormSchema>
+
+const vitalNumber = (value: string) => Number(value) > 0 && Number(value) < 1000
+const vitalFormSchema = z.object({
+  code: z.enum(VITAL_CODES),
+  value: z.string().refine(vitalNumber, "Enter a positive measurement below 1000"),
+  diastolic: z.string(),
+  measured_at: optionalIsoDate,
+}).superRefine((v, ctx) => {
+  if (v.code === "blood_pressure" && (!vitalNumber(v.diastolic) || Number(v.diastolic) > Number(v.value))) {
+    ctx.addIssue({ path: ["diastolic"], code: "custom", message: "Enter a positive number no greater than the systolic pressure" })
+  }
+})
+export type VitalFormValues = z.infer<typeof vitalFormSchema>
 
 // ── Medication ───────────────────────────────────────────────────────────────
 
@@ -106,6 +121,7 @@ export type EncounterFormValues = z.infer<typeof encounterFormSchema>
 
 export interface FormValuesByKind {
   lab_result: LabFormValues
+  vital_sign: VitalFormValues
   medication: MedicationFormValues
   diagnosis: DiagnosisFormValues
   allergy: AllergyFormValues
@@ -114,6 +130,7 @@ export interface FormValuesByKind {
 
 export const reviewFormSchemas = {
   lab_result: labFormSchema,
+  vital_sign: vitalFormSchema,
   medication: medicationFormSchema,
   diagnosis: diagnosisFormSchema,
   allergy: allergyFormSchema,
@@ -143,6 +160,10 @@ export function toFormValues(kind: ItemKind, data: ItemDataByKind[ItemKind]): Fo
         reference_high: str(d.reference_high),
         measured_at: str(d.measured_at),
       }
+    }
+    case "vital_sign": {
+      const d = data as VitalSignData
+      return { code: d.code, value: str(d.value), diastolic: str(d.diastolic), measured_at: str(d.measured_at) }
     }
     case "medication": {
       const d = data as MedicationData
@@ -241,9 +262,14 @@ export function toItemData(
         unit: orNull(v.unit),
         reference_low: low,
         reference_high: high,
-        flag: computeFlag(value, low, high, o.flag),
+        flag: computeFlag(value, low, high, o.reference_low == null && o.reference_high == null ? o.flag : null),
         measured_at: orNull(v.measured_at),
       } satisfies LabResultData
+    }
+    case "vital_sign": {
+      const v = values as VitalFormValues
+      return { code: v.code, value: numOrNull(v.value), diastolic: v.code === "blood_pressure" ? numOrNull(v.diastolic) : null,
+        measured_at: orNull(v.measured_at) }
     }
     case "medication": {
       const v = values as MedicationFormValues

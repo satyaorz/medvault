@@ -1,6 +1,6 @@
 "use client"
 
-import { CalendarRange, ClipboardCheck, FileText, FlaskConical, LayoutDashboard, Pill } from "lucide-react"
+import { Activity, CalendarRange, ClipboardCheck, ClipboardList, FileText, FlaskConical, HeartPulse, LayoutDashboard, MessageCircle, Pill } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 
@@ -30,8 +30,12 @@ const NAV = [
   { section: "documents", label: "Documents", icon: FileText },
   { section: "timeline", label: "Timeline", icon: CalendarRange },
   { section: "labs", label: "Labs", icon: FlaskConical },
+  { section: "vitals", label: "Vitals", icon: HeartPulse },
   { section: "medications", label: "Medications", icon: Pill },
   { section: "review", label: "Review", icon: ClipboardCheck },
+  { section: "insights", label: "Record changes", icon: Activity },
+  { section: "copilot", label: "Record copilot", icon: MessageCircle },
+  { section: "doctor-summary", label: "Doctor summary", icon: ClipboardList },
 ] as const
 
 export function AppSidebar({ profileId }: { profileId: string }) {

@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DocType = Literal["prescription", "lab_report", "discharge_summary", "other"]
 DOC_TYPES: tuple[str, ...] = ("prescription", "lab_report", "discharge_summary", "other")
-ItemKind = Literal["lab_result", "medication", "diagnosis", "allergy", "encounter"]
+ItemKind = Literal["lab_result", "vital_sign", "medication", "diagnosis", "allergy", "encounter"]
 
 
 def _blank_to_none(value):
@@ -216,14 +216,14 @@ class ClassifyResponse(BaseModel):
 class OCRPage(BaseModel):
     page: int
     text: str
-    method: Literal["text_layer", "tesseract"]
+    method: Literal["text_layer", "tesseract", "handwriting"]
     confidence: float
 
 
 class OCRResponse(BaseModel):
     text: str
     page_count: int
-    method: Literal["text_layer", "tesseract", "mixed"]
+    method: Literal["text_layer", "tesseract", "mixed", "handwriting"]
     mean_confidence: float
     pages: list[OCRPage]
 

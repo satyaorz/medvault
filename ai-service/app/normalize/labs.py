@@ -246,11 +246,6 @@ def normalize_lab(
                     ref_low, _ = convert(test, ref_low, unit_raw)
                 if ref_high is not None:
                     ref_high, _ = convert(test, ref_high, unit_raw)
-                # Reports such as discharge summaries often print values without a
-                # range; fall back to the catalog's typical adult range so the
-                # value can still be flagged.
-                if ref_low is None and ref_high is None:
-                    ref_low, ref_high = test.ref_low, test.ref_high
                 plaus_lo, plaus_hi = test.plausible_low, test.plausible_high
                 if value is not None and (
                     (plaus_lo is not None and value < plaus_lo) or (plaus_hi is not None and value > plaus_hi)
@@ -258,7 +253,12 @@ def normalize_lab(
                     issues.append(f"value {fmt_number(value)} {test.unit} is outside the plausible range")
                     ceiling = min(ceiling, 0.5)
 
-    flag = compute_flag(value, ref_low, ref_high) or printed_flag(flag_raw)
+    calculated_flag = compute_flag(value, ref_low, ref_high)
+    report_flag = printed_flag(flag_raw)
+    if report_flag and calculated_flag and report_flag != calculated_flag:
+        issues.append("the printed flag differs from the result of applying the printed range")
+        ceiling = min(ceiling, 0.8)
+    flag = report_flag or calculated_flag
 
     data = {
         "test_name_original": name,

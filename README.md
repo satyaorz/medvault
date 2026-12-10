@@ -5,9 +5,8 @@
 > your **lab values across different labs and units**, and keeps an up-to-date
 > **medication list**. Every fact links back to the document it came from.
 
-*College minor project, Semester 7. This repository covers **Phase 1** (record storage and
-processing pipeline) and **Phase 2** (turning documents into structured data). Phase 3
-(change detection and a copilot that answers questions from your records) builds on it.*
+*College minor project, Semester 7. MedVault stores and processes records, extracts structured
+facts, and helps users compare and share their records.*
 
 ⚠️ MedVault organizes records. It does not diagnose, and it is not medical advice.
 
@@ -20,14 +19,18 @@ processing pipeline) and **Phase 2** (turning documents into structured data). P
 | 🔐 | Accounts, plus **family profiles** (Me / Dad / Mom…), each with its own records |
 | 📤 | Drag-and-drop upload (PDF/PNG/JPEG/WEBP, ≤ 20 MB) with progress bars, duplicate detection, search and filters |
 | ⚙️ | **Background processing pipeline** with a live progress display (OCR → classify → extract → validate) and automatic retries |
-| 🔎 | **OCR**: uses a PDF's own text when it has one, otherwise Tesseract (with straightening and denoising for photos) |
+| 🔎 | **OCR**: reads embedded PDF text and printed English, Hindi, and Telugu in the Docker setup. A local vision model can transcribe handwritten prescriptions. |
 | 🏷️ | **Classification** into prescription, lab report, discharge summary or other |
 | 🧠 | **AI extraction** of lab results, medicines, diagnoses, allergies and visits/follow-ups (local LLM via Ollama, Anthropic, or an offline rules engine) |
 | 📏 | **Normalization**: `Hb`/`HGB`/`Haemoglobin` → Hemoglobin; `136 g/L` → `13.6 g/dL`; `Pan 40` → Pantoprazole 40 mg; `1-0-1` → twice daily |
 | ✅ | **Human-in-the-loop review**: anything uncertain waits for you to confirm or correct it before it enters your record |
 | 🗓️ | **Timeline** of visits, tests and prescriptions, with upcoming follow-ups |
 | 📈 | **Lab trends**: a chart for each test with its reference range shaded, plus "as printed on the report" values |
+| 🫀 | **Vitals**: blood pressure, pulse, and weight, with reading history and links to the source documents |
 | 💊 | **Medications**: current vs past, dose history, morning/afternoon/night schedule, "not in your latest prescription — confirm" |
+| 🔔 | **Record changes**: prescription changes, lab movements, new diagnoses and conflicting allergy declarations |
+| 💬 | **Record copilot**: answers from structured facts and finds relevant OCR excerpts, with links to original documents |
+| 🩺 | **Doctor summary**: print a compact record or create a revocable link that expires automatically |
 
 ## How the AI is kept reliable
 
@@ -104,6 +107,28 @@ with `OLLAMA_HOST=0.0.0.0` so containers can reach it, or set `LLM_PROVIDER=rule
 | `anthropic` | Claude via API (`ANTHROPIC_MODEL`), combined with the rules engine |
 | `rules` | Fully offline and deterministic, ~0.3 s/document. Best for demos without a GPU |
 
+### OCR languages and handwriting
+
+Docker includes English, Hindi, and Telugu Tesseract language packs. For native development,
+install the desired packs and set `TESSERACT_LANGUAGES=eng+hin+tel` before running `make ai`.
+List installed packs with `tesseract --list-langs`. For a document set mostly in one language,
+put that language first, for example `tel+eng`.
+
+For handwritten prescriptions, pull an Ollama vision model and set `OCR_HANDWRITING_MODEL`
+when starting the AI service. For Docker, pass the same variable to `make up` and use the host
+Ollama setup above.
+
+```bash
+ollama pull qwen3-vl:2b
+OCR_HANDWRITING_MODEL=qwen3-vl:2b make ai
+```
+
+Select **Use handwriting OCR** when uploading, or enable it in an existing document’s details,
+save, and select **Reprocess**. Handwriting OCR supports images and PDFs up to three pages.
+Check the extracted readings and medicines against the original in **Review** before accepting
+them. The vision model receives page images through the configured Ollama endpoint.
+The resulting text goes through your configured extraction provider.
+
 ## Demo
 
 `ai-service/eval/demo/` contains 9 documents for a fictional patient covering Jan–Sep 2026:
@@ -176,21 +201,30 @@ frontend/src/
 docs/                        ARCHITECTURE.md, CONTRACTS.md
 ```
 
-## Roadmap — Phase 3
+## Record tools
 
-- **Cross-document change detection**: new, stopped or changed medicines, significant lab
-  movements and new diagnoses, run on every upload. This builds on `medication_events` and the
-  lab history.
-- **Conflict alerts**, e.g. "Penicillin allergy" in one record and "No known allergies" in
-  another.
-- A **copilot** that answers questions from your own records: SQL for facts, pgvector search
-  for free text, always with source links.
-- A one-page **doctor summary** and **time-limited sharing links**.
+- **Record changes** reflects processed uploads and review decisions automatically. It compares
+  comparable lab values and accepted prescription facts, surfaces explicit stop instructions,
+  and flags medicines omitted from a later list for confirmation. Lab movements use a 10%
+  comparison threshold or a change in the recorded reference-range flag.
+- **Allergy conflicts** link an accepted allergy and a conflicting declaration from another
+  document. MedVault keeps both sources available for review.
+- **Record copilot** answers supported questions from the profile’s structured record. For
+  free-text questions, it returns relevant OCR excerpts. The Docker database enables pgvector
+  to rank excerpts using offline word features. Plain PostgreSQL uses full-text ranking.
+- **Doctor summary** includes allergies, conflicts, diagnoses, medicines, recent labs and
+  upcoming follow-ups. Share links open the latest compact summary for 1 hour, 24 hours or
+  7 days. The owner can revoke a link from the summary page.
+
+Lab ranges come from the report or your corrections. A flag can come from a printed flag or a
+printed range. If both are absent, the result stays unflagged. The upgrade archives older
+automatic interpretations whose provenance was never stored. Existing measured values and
+user-reviewed interpretations remain available. Reprocessing an original can restore its
+printed ranges and flags.
 
 ## Known limitations
 
-- English OCR only, and no handwritten prescriptions.
-- Vitals (BP, pulse, weight) are not extracted yet.
-- When a report prints no reference range, a typical adult range is used for the flag.
-- Medication status uses simple rules for now (a short course ends; otherwise it's current if
-  it's in the latest prescription). Phase 3 replaces this with change detection.
+- Handwriting accuracy varies with legibility and the local vision model. Some handwritten
+  prescriptions may need manual interpretation.
+- Multilingual OCR transcribes the original script. Structured extraction depends on the
+  labels and format in each document. Vitals currently cover blood pressure, pulse, and weight.

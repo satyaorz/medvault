@@ -52,14 +52,14 @@ type LabTestRef struct {
 	Unit *string `json:"unit"`
 }
 
-func (s *Store) labPoints(ctx context.Context, profileID, code string) ([]LabPoint, error) {
-	rows, err := s.pool.Query(ctx, `SELECT lr.id::text, lr.code, lr.name, lr.value, lr.value_text, lr.unit,
+func labPoints(ctx context.Context, q recordQuerier, profileID, code string) ([]LabPoint, error) {
+	rows, err := q.Query(ctx, `SELECT lr.id::text, lr.code, lr.name, lr.value, lr.value_text, lr.unit,
 			lr.reference_low, lr.reference_high, lr.flag,
 			to_char(COALESCE(lr.measured_at, `+effDate+`), 'YYYY-MM-DD') AS m,
 			lr.document_id::text, lr.test_name_original, lr.value_original, lr.unit_original
 		FROM lab_results lr JOIN documents d ON d.id = lr.document_id
 		WHERE lr.profile_id = $1 AND ($2 = '' OR lr.code = $2)
-		ORDER BY lr.code, m, d.created_at`, profileID, code)
+		ORDER BY lr.code, m, d.created_at, lr.id`, profileID, code)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func (s *Store) Labs(ctx context.Context, userID, profileID string) ([]LabTest, 
 	if err := s.CheckProfile(ctx, userID, profileID); err != nil {
 		return nil, err
 	}
-	points, err := s.labPoints(ctx, profileID, "")
+	points, err := labPoints(ctx, s.pool, profileID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +132,7 @@ func (s *Store) LabSeries(ctx context.Context, userID, profileID, code string) (
 	if err := s.CheckProfile(ctx, userID, profileID); err != nil {
 		return nil, err
 	}
-	points, err := s.labPoints(ctx, profileID, code)
+	points, err := labPoints(ctx, s.pool, profileID, code)
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +169,7 @@ type Medication struct {
 	Status       string            `json:"status"`
 	Latest       MedicationEvent   `json:"latest"`
 	History      []MedicationEvent `json:"history"`
+	StopSource   *RecordSource     `json:"stop_source,omitempty"`
 }
 
 type MedicationList struct {
@@ -185,10 +186,29 @@ type MedEventRow struct {
 }
 
 func (s *Store) Medications(ctx context.Context, userID, profileID string) (*MedicationList, error) {
-	if err := s.CheckProfile(ctx, userID, profileID); err != nil {
+	tx, err := beginRecordRead(ctx, s.pool)
+	if err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT m.id::text, m.canonical_key, m.generic_name, d.doc_type, d.created_at,
+	defer tx.Rollback(ctx)
+	if err := s.checkProfileTx(ctx, tx, userID, profileID); err != nil {
+		return nil, err
+	}
+	events, err := medicationEvents(ctx, tx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	documents, err := recordDocuments(ctx, tx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	record := recordSnapshot{Medicines: events, Documents: documents}
+	list := record.medicationList(s.Today())
+	return &list, nil
+}
+
+func medicationEvents(ctx context.Context, q recordQuerier, profileID string) ([]MedEventRow, error) {
+	rows, err := q.Query(ctx, `SELECT m.id::text, m.canonical_key, m.generic_name, d.doc_type, d.created_at,
 			e.id::text, e.document_id::text, to_char(`+effDate+`, 'YYYY-MM-DD'), e.brand_name, e.name_original, e.form,
 			e.dose_value, e.dose_unit, e.frequency_code, e.times_per_day, e.schedule, e.timing, e.duration_days, e.instructions
 		FROM medication_events e
@@ -198,7 +218,7 @@ func (s *Store) Medications(ctx context.Context, userID, profileID string) (*Med
 	if err != nil {
 		return nil, err
 	}
-	events, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (MedEventRow, error) {
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (MedEventRow, error) {
 		var m MedEventRow
 		e := &m.Event
 		err := r.Scan(&m.MedicationID, &m.CanonicalKey, &m.GenericName, &m.DocType, &m.DocCreatedAt,
@@ -206,11 +226,6 @@ func (s *Store) Medications(ctx context.Context, userID, profileID string) (*Med
 			&e.DoseValue, &e.DoseUnit, &e.FrequencyCode, &e.TimesPerDay, &e.Schedule, &e.Timing, &e.DurationDays, &e.Instructions)
 		return m, err
 	})
-	if err != nil {
-		return nil, err
-	}
-	list := BuildMedications(events, s.Today())
-	return &list, nil
 }
 
 // BuildMedications applies the Phase 2 status rules (docs/CONTRACTS.md §3):
@@ -388,7 +403,7 @@ func (s *Store) Timeline(ctx context.Context, userID, profileID string) ([]Timel
 	}
 
 	// Upcoming follow-ups become their own events.
-	upcoming, err := s.upcoming(ctx, profileID, 50)
+	upcoming, err := upcoming(ctx, s.pool, profileID, s.Today(), 50)
 	if err != nil {
 		return nil, err
 	}
@@ -446,6 +461,13 @@ func highlight(kind string, data json.RawMessage) (Highlight, bool) {
 		if f := str("flag"); f != "" {
 			h.Flag = &f
 		}
+	case "vital_sign":
+		h.Label = vitalLabels[str("code")]
+		h.Value = num("value")
+		if diastolic := num("diastolic"); diastolic != "" {
+			h.Value += "/" + diastolic
+		}
+		h.Value = join(" ", h.Value, vitalUnits[str("code")])
 	case "medication":
 		h.Label = first(str("generic_name"), str("name_original"))
 		h.Value = join(" · ", join(" ", num("dose_value"), str("dose_unit")), str("frequency_code"))
@@ -481,10 +503,10 @@ type Upcoming struct {
 	DocumentID string  `json:"document_id"`
 }
 
-func (s *Store) upcoming(ctx context.Context, profileID string, limit int) ([]Upcoming, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id::text, type, to_char(date, 'YYYY-MM-DD'), doctor, facility, notes, document_id::text
+func upcoming(ctx context.Context, q recordQuerier, profileID string, today time.Time, limit int) ([]Upcoming, error) {
+	rows, err := q.Query(ctx, `SELECT id::text, type, to_char(date, 'YYYY-MM-DD'), doctor, facility, notes, document_id::text
 		FROM encounters WHERE profile_id = $1 AND type = 'follow_up' AND date >= $2::date
-		ORDER BY date LIMIT $3`, profileID, s.Today().Format(time.DateOnly), limit)
+		ORDER BY date, id LIMIT $3`, profileID, today.Format(time.DateOnly), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -539,7 +561,7 @@ func (s *Store) Summary(ctx context.Context, userID, profileID string) (*Summary
 		return nil, err
 	}
 	sum.Counts.ActiveMedications = len(meds.Current)
-	if sum.Upcoming, err = s.upcoming(ctx, profileID, 5); err != nil {
+	if sum.Upcoming, err = upcoming(ctx, s.pool, profileID, s.Today(), 5); err != nil {
 		return nil, err
 	}
 	return sum, nil

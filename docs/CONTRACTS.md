@@ -61,6 +61,17 @@ Dates are `YYYY-MM-DD` strings.
 }
 ```
 
+Lab reference bounds and flags come from the report or explicit review corrections. Both
+bounds and the flag can be null when the report provides no interpretation.
+
+**`vital_sign`**
+```json
+{ "code": "blood_pressure", "value": 120, "diastolic": 80, "measured_at": null }
+```
+Supported codes are `blood_pressure` in mmHg, `pulse` in bpm, and `weight` in kg.
+`value` is systolic for blood pressure. `diastolic` is null for pulse and weight.
+An omitted measurement date uses the document date when available.
+
 **`medication`**
 ```json
 {
@@ -111,18 +122,21 @@ Dates are `YYYY-MM-DD` strings.
 ```
 
 ### `POST /ocr` — multipart form, field `file` (PDF, PNG, JPEG, WEBP)
-For each PDF page: use the embedded text layer if it has ≥ 40 meaningful characters, otherwise
-rasterize at 300 DPI and run Tesseract. Images always go through Tesseract.
+The optional `mode` field defaults to `standard`. Standard mode uses the PDF’s embedded text
+when available and runs Tesseract with the configured languages on scanned pages and images.
+`handwriting` sends raster pages to the configured Ollama vision model and requires manual
+review of every extracted item. PDFs in handwriting mode can contain up to three pages.
 ```json
 {
   "text": "full text, pages joined with \n\n",
   "page_count": 2,
-  "method": "text_layer",                   // "text_layer" | "tesseract" | "mixed"
+  "method": "text_layer",                   // "text_layer" | "tesseract" | "mixed" | "handwriting"
   "mean_confidence": 0.93,                  // 0..1 ; 1.0 for text_layer pages
   "pages": [ { "page": 1, "text": "...", "method": "text_layer", "confidence": 1.0 } ]
 }
 ```
-Errors: `415` unsupported type, `422` unreadable/corrupt file.
+Errors include `413` for input limits, `415` for unsupported file types, `422` for unreadable
+files or invalid modes, and `503` when OCR configuration or the handwriting model is unavailable.
 
 ### `POST /classify` — JSON `{ "text": "..." }`
 Rule-based keyword scoring first; if the top-two margin is small and an LLM is available,
@@ -249,16 +263,19 @@ Summary:
 ### Documents
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/profiles/{pid}/documents` | multipart: `file` (required, ≤20 MB, pdf/png/jpeg/webp sniffed from content), optional `title`, `doc_date`, `doc_type`, `source` | 202 `{document}` |
+| POST | `/api/profiles/{pid}/documents` | multipart: `file` (required, ≤20 MB, pdf/png/jpeg/webp sniffed from content), optional `title`, `doc_date`, `doc_type`, `source`, `ocr_mode` | 202 `{document}` |
 | GET | `/api/profiles/{pid}/documents` | query: `q` (full-text over title/filename/ocr text), `type`, `status`, `from`, `to` (doc_date), `limit` (≤100, default 50), `offset` | `{documents: [Document], total}` ordered by `doc_date desc nulls last, created_at desc` |
 | GET | `/api/documents/{id}` | – | `{document}` (with `ocr_text`, `steps`) |
 | GET | `/api/documents/{id}/file` | – | original bytes, `Content-Disposition: inline` |
-| PATCH | `/api/documents/{id}` | `{title?, doc_date?, doc_type?, source?}` (setting doc_type marks `doc_type_source: "user"`) | `{document}` |
+| PATCH | `/api/documents/{id}` | `{title?, doc_date?, doc_type?, source?, ocr_mode?}` (setting doc_type marks `doc_type_source: "user"`) | `{document}` |
 | DELETE | `/api/documents/{id}` | – | 204 |
 | POST | `/api/documents/{id}/reprocess` | – | 202 `{document}` (drops previous extracted items) |
 | GET | `/api/documents/{id}/items` | – | `{items: [ExtractedItem]}` |
 
 Duplicate upload (same sha256 in same profile) → 409 `conflict` with `"existing_id"` in the error object.
+
+A document’s `ocr_mode` is `standard` or `handwriting`. A changed mode applies the next
+time the document is processed.
 
 ### Review (human-in-the-loop)
 | Method | Path | Body | Response |
@@ -302,6 +319,12 @@ Unrecognized tests are grouped with `code` = `"raw:" + lower(test_name_original)
 ```
 **LabPoint** `{ "id", "value": 6.5|null, "value_text": null, "unit": "%", "reference_low", "reference_high", "flag", "measured_at": "2026-09-02", "document_id", "test_name_original", "value_original", "unit_original" }`
 
+### Vitals
+
+`GET /api/profiles/{pid}/vitals` returns `{ readings }` with accepted readings ordered by
+measurement date, newest first. Each reading has `id`, `code`, `label`, `value`,
+`diastolic`, `unit`, `measured_at` (nullable), and a document `source`.
+
 ### Medications
 `GET /api/profiles/{pid}/medications` →
 ```json
@@ -313,21 +336,45 @@ Unrecognized tests are grouped with `code` = `"raw:" + lower(test_name_original)
 ```json
 {
   "id": "…", "canonical_key": "amlodipine", "generic_name": "Amlodipine",
-  "status": "active",                    // active | course_completed | not_in_latest
+  "status": "active",                    // active | course_completed | not_in_latest | stop_reported
   "latest": {MedicationEvent},
   "history": [MedicationEvent]           // newest first
 }
 ```
 **MedicationEvent** `{ "id", "document_id", "prescribed_at", "brand_name", "name_original", "form", "dose_value", "dose_unit", "frequency_code", "times_per_day", "schedule", "timing", "duration_days", "instructions" }`
 
-Status rules (in order):
-1. `course_completed` — the latest mention is a **short course** (duration ≤ 14 days) whose
+Status rules in precedence order
+
+1. `stop_reported` — a document reports a stop at or after the latest recorded medication.
+   The response includes `stop_source`, a source with the original OCR quote.
+2. `course_completed` — the latest mention is a **short course** (duration ≤ 14 days) whose
    `prescribed_at + duration_days` is before today (antibiotics, PPIs, antiemetics).
-2. `active` (listed under **current**) — it appears in the most recent prescription-like
+3. `active` (listed under **current**) — it appears in the most recent prescription-like
    document (prescription or discharge_summary with ≥1 accepted medication). Longer durations
    such as "× 30 days" are treated as refill intervals for maintenance therapy, not as an end.
-3. `not_in_latest` — otherwise; the UI asks the user to confirm whether it was stopped.
-Phase 3 will turn this into proper change detection.
+4. `not_in_latest` — the latest list omits the medicine and the UI asks the user to confirm its status.
+
+### Record changes and copilot
+
+- `GET /api/profiles/{pid}/insights` returns `{ changes, conflicts }`. Each entry has
+  `kind`, `label`, `detail`, `date`, and `sources`.
+- `POST /api/profiles/{pid}/copilot` takes `{ question }` with up to 500 characters.
+  It returns `{ answer, evidence }`. Each evidence item has a `label`, optional
+  `detail`, and `sources`.
+- A source contains `document_id`, `title`, `date`, and an optional verbatim `quote`.
+
+### Doctor summary and sharing
+
+- `GET /api/profiles/{pid}/doctor-summary` returns `{ name, date_of_birth, as_of, sections }`.
+  Each section has a `title`, a count `total`, and a compact list of `facts`.
+- `POST /api/profiles/{pid}/summary-shares` takes `{ hours }` with a value of 1, 24, or 168.
+  It returns `201` and `{ id, token, created_at, expires_at }`. The token is shown once.
+- `GET /api/profiles/{pid}/summary-shares` lists active links as `{ shares }` with their IDs and timestamps.
+- `DELETE /api/profiles/{pid}/summary-shares/{id}` revokes a link and returns `204`.
+- `POST /api/shared-summary` accepts `{ token }` without requiring a session. It returns the
+  compact summary without document identifiers or source URLs. Expired, revoked and invalid
+  links return `404`. The browser stores the token in the link fragment and sends it in the
+  request body.
 
 ### Health
 `GET /api/health` → `{ "status": "ok", "db": "ok", "redis": "ok", "storage": "ok", "ai": "ok"|"unavailable" }`

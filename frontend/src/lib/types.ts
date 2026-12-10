@@ -9,9 +9,10 @@ export type DocType = "prescription" | "lab_report" | "discharge_summary" | "oth
 export type DocStatus = "queued" | "processing" | "needs_review" | "completed" | "failed"
 export type ProcessingStage = "queued" | "ocr" | "classifying" | "extracting" | "validating" | "done" | "failed"
 export type StepStatus = "running" | "completed" | "failed" | "skipped"
-export type OcrMethod = "text_layer" | "tesseract" | "mixed"
+export type OcrMethod = "text_layer" | "tesseract" | "mixed" | "handwriting"
+export type OcrMode = "standard" | "handwriting"
 
-export type ItemKind = "lab_result" | "medication" | "diagnosis" | "allergy" | "encounter"
+export type ItemKind = "lab_result" | "vital_sign" | "medication" | "diagnosis" | "allergy" | "encounter"
 export type ItemStatus = "needs_review" | "accepted" | "rejected"
 export type LabFlag = "low" | "normal" | "high"
 
@@ -47,6 +48,26 @@ export interface LabResultData {
   reference_high: number | null
   flag: LabFlag | null
   measured_at: ISODate | null
+}
+
+export type VitalCode = "blood_pressure" | "pulse" | "weight"
+
+export interface VitalSignData {
+  code: VitalCode
+  value: number | null
+  diastolic: number | null
+  measured_at: ISODate | null
+}
+
+export interface VitalReading {
+  id: string
+  code: VitalCode
+  label: string
+  value: number
+  diastolic: number | null
+  unit: string
+  measured_at: ISODate | null
+  source: RecordSource
 }
 
 export interface MedicationData {
@@ -85,6 +106,7 @@ export interface EncounterData {
 
 export interface ItemDataByKind {
   lab_result: LabResultData
+  vital_sign: VitalSignData
   medication: MedicationData
   diagnosis: DiagnosisData
   allergy: AllergyData
@@ -136,6 +158,7 @@ export interface MedDocument {
   error: string | null
   classification_confidence: number | null
   ocr_method: OcrMethod | null
+  ocr_mode: OcrMode
   ocr_confidence: number | null
   page_count: number | null
   pending_items: number
@@ -162,6 +185,7 @@ export interface DocumentPatch {
   doc_date?: ISODate | null
   doc_type?: DocType
   source?: string | null
+  ocr_mode?: OcrMode
 }
 
 export interface DocumentListQuery {
@@ -289,7 +313,7 @@ export interface TimelineEvent {
   highlights: TimelineHighlight[]
 }
 
-export type MedicationStatus = "active" | "course_completed" | "not_in_latest"
+export type MedicationStatus = "active" | "course_completed" | "not_in_latest" | "stop_reported"
 
 export interface MedicationEvent {
   id: string
@@ -313,6 +337,7 @@ export interface Medication {
   canonical_key: string
   generic_name: string
   status: MedicationStatus
+  stop_source?: RecordSource
   latest: MedicationEvent
   history: MedicationEvent[]
 }
@@ -347,4 +372,56 @@ export interface ApiErrorBody {
     fields?: Record<string, string>
     existing_id?: string
   }
+}
+
+export interface RecordSource {
+  document_id: string
+  title: string
+  date: string
+  quote?: string
+}
+
+export type RecordInsightKind =
+  | "allergy_conflict"
+  | "diagnosis_new"
+  | "lab_movement"
+  | "medication_new"
+  | "medication_changed"
+  | "medication_returned"
+  | "medication_omitted"
+  | "medication_stop_reported"
+
+export interface RecordInsight {
+  kind: RecordInsightKind
+  label: string
+  detail: string
+  date: string
+  sources: RecordSource[]
+}
+
+export interface RecordInsights {
+  changes: RecordInsight[]
+  conflicts: RecordInsight[]
+}
+
+export interface CopilotAnswer {
+  answer: string
+  evidence: { label: string; detail?: string; sources: RecordSource[] }[]
+}
+
+export interface DoctorSummary {
+  name: string
+  date_of_birth: string | null
+  as_of: string
+  sections: {
+    title: string
+    total: number
+    facts: { label: string; detail?: string; date?: string; source?: RecordSource }[]
+  }[]
+}
+
+export interface SummaryShare {
+  id: string
+  created_at: string
+  expires_at: string
 }

@@ -85,5 +85,23 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 		slog.Info("applied migration", "version", version)
 	}
+	// A database originally running without pgvector can enable it on a later
+	// deployment without rerunning the schema migrations.
+	_, err = conn.Exec(ctx, `
+		DO $$
+		BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')
+				AND EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN
+				BEGIN
+					CREATE EXTENSION vector;
+				EXCEPTION WHEN insufficient_privilege THEN
+					RAISE NOTICE 'Install the vector extension to enable vector ranking.';
+				END;
+			END IF;
+		END
+		$$`)
+	if err != nil {
+		return fmt.Errorf("enable pgvector: %w", err)
+	}
 	return nil
 }

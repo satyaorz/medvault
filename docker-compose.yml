@@ -5,7 +5,8 @@ name: medvault
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: medvault-postgres:pg17-vector
+    build: ./deploy/postgres
     environment:
       POSTGRES_USER: medvault
       POSTGRES_PASSWORD: medvault
@@ -42,6 +43,8 @@ services:
     profiles: [app]
     build: ./ai-service
     environment:
+      TESSERACT_LANGUAGES: ${TESSERACT_LANGUAGES:-eng+hin+tel}
+      OCR_HANDWRITING_MODEL: ${OCR_HANDWRITING_MODEL:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-auto}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:9b}

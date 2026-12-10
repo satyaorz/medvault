@@ -23,7 +23,7 @@ import (
 
 // AI is the subset of the AI service the pipeline needs (fakeable in tests).
 type AI interface {
-	OCR(ctx context.Context, filename, contentType string, data []byte) (*aiclient.OCRResult, error)
+	OCR(ctx context.Context, filename, contentType, mode string, data []byte) (*aiclient.OCRResult, error)
 	Classify(ctx context.Context, text string) (*aiclient.ClassifyResult, error)
 	Extract(ctx context.Context, text, docType string, ocrConfidence float64) (*aiclient.ExtractResult, error)
 }
@@ -64,11 +64,14 @@ func (p *Processor) Process(ctx context.Context, docID string) error {
 		if err != nil {
 			return "", fmt.Errorf("read original: %w", err)
 		}
-		if ocr, err = p.AI.OCR(ctx, doc.Filename, doc.ContentType, data); err != nil {
+		if ocr, err = p.AI.OCR(ctx, doc.Filename, doc.ContentType, doc.OCRMode, data); err != nil {
 			return "", permanentIf(err)
 		}
 		if err := p.Store.SaveOCR(ctx, docID, ocr.Text, ocr.Method, ocr.MeanConfidence, ocr.PageCount); err != nil {
 			return "", err
+		}
+		if ocr.Method == "handwriting" {
+			return fmt.Sprintf("%d page(s) via local handwriting OCR. Manual review required.", ocr.PageCount), nil
 		}
 		return fmt.Sprintf("%d page(s) via %s, %d characters, confidence %.0f%%",
 			ocr.PageCount, ocr.Method, len([]rune(ocr.Text)), ocr.MeanConfidence*100), nil
@@ -127,7 +130,7 @@ func (p *Processor) Process(ctx context.Context, docID string) error {
 
 	// 4. Validation + persistence
 	return p.step(ctx, docID, "validating", func() (string, error) {
-		result, accepted, rejected := p.validate(ext)
+		result, accepted, rejected := p.validate(ext, doc.OCRMode == "handwriting" || ocr.Method == "handwriting")
 		status, err := p.Store.SaveExtraction(ctx, docID, doc.ProfileID, result)
 		if err != nil {
 			return "", err
@@ -143,9 +146,13 @@ func (p *Processor) Process(ctx context.Context, docID string) error {
 
 // validate runs every AI item through the extraction gatekeeper and decides
 // whether it may be auto-accepted.
-func (p *Processor) validate(ext *aiclient.ExtractResult) (r store.ExtractionResult, accepted, discarded int) {
+func (p *Processor) validate(ext *aiclient.ExtractResult, handwriting bool) (r store.ExtractionResult, accepted, discarded int) {
 	r.Provider, r.Model = ext.Provider, ext.Model
 	r.DocDate, r.Facility = ext.Document.Date, ext.Document.Facility
+	if handwriting {
+		// Keep handwritten metadata editable until the original can be checked.
+		r.DocDate, r.Facility = nil, nil
+	}
 	if r.DocDate != nil && !extraction.ValidPastDate(*r.DocDate, p.Store.Today()) {
 		r.DocDate = nil // only trust a well-formed, non-future document date
 	}
@@ -164,6 +171,9 @@ func (p *Processor) validate(ext *aiclient.ExtractResult) (r store.ExtractionRes
 		}
 		issues := append([]string{}, it.Issues...)
 		issues = append(issues, problems.Issues()...)
+		if handwriting {
+			issues = append(issues, "Check the handwriting against the original document")
+		}
 		ok := it.Confidence >= extraction.AutoAcceptThreshold && it.Grounded && len(issues) == 0
 		if ok {
 			accepted++
@@ -247,6 +257,10 @@ func userFacingError(err error) string {
 		return "This file type is not supported."
 	case errors.As(err, &aiErr) && aiErr.Status == 422:
 		return "The file appears to be corrupt or unreadable."
+	case errors.As(err, &aiErr) && aiErr.Status == 413:
+		return "This file exceeds the OCR service’s page or upload limit."
+	case errors.As(err, &aiErr) && aiErr.Status == 503:
+		return "OCR is unavailable. Check the configured language packs or local handwriting model, then reprocess."
 	case errors.Is(err, context.DeadlineExceeded):
 		return "Processing timed out."
 	case isNetworkError(err):

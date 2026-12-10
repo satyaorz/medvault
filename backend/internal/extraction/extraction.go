@@ -17,6 +17,7 @@ import (
 
 const (
 	KindLabResult  = "lab_result"
+	KindVitalSign  = "vital_sign"
 	KindMedication = "medication"
 	KindDiagnosis  = "diagnosis"
 	KindAllergy    = "allergy"
@@ -28,7 +29,7 @@ const (
 	maxText = 500
 )
 
-var Kinds = []string{KindLabResult, KindMedication, KindDiagnosis, KindAllergy, KindEncounter}
+var Kinds = []string{KindLabResult, KindVitalSign, KindMedication, KindDiagnosis, KindAllergy, KindEncounter}
 
 func ValidKind(k string) bool {
 	for _, x := range Kinds {
@@ -67,6 +68,13 @@ type LabResult struct {
 	MeasuredAt       *string  `json:"measured_at"`
 }
 
+type VitalSign struct {
+	Code       *string  `json:"code"`
+	Value      *float64 `json:"value"`
+	Diastolic  *float64 `json:"diastolic"`
+	MeasuredAt *string  `json:"measured_at"`
+}
+
 type Medication struct {
 	NameOriginal  *string  `json:"name_original"`
 	GenericName   *string  `json:"generic_name"`
@@ -103,6 +111,7 @@ type Encounter struct {
 
 var (
 	labFlags       = set("low", "normal", "high")
+	vitalCodes     = set("blood_pressure", "pulse", "weight")
 	medForms       = set("tablet", "capsule", "syrup", "injection", "drops", "ointment", "inhaler", "other")
 	frequencyCodes = set("OD", "BD", "TDS", "QID", "HS", "SOS", "STAT", "WEEKLY")
 	timings        = set("before_food", "after_food", "with_food", "bedtime")
@@ -122,6 +131,13 @@ func Validate(kind string, raw json.RawMessage, today time.Time) (any, json.RawM
 		var x LabResult
 		if err := json.Unmarshal(raw, &x); err != nil {
 			return nil, nil, nil, fmt.Errorf("malformed lab_result: %w", err)
+		}
+		x.validate(p, today)
+		v = &x
+	case KindVitalSign:
+		var x VitalSign
+		if err := json.Unmarshal(raw, &x); err != nil {
+			return nil, nil, nil, fmt.Errorf("malformed vital_sign: %w", err)
 		}
 		x.validate(p, today)
 		v = &x
@@ -187,6 +203,29 @@ func (x *LabResult) validate(p Problems, today time.Time) {
 	}
 	enum(p, "flag", x.Flag, labFlags)
 	pastDate(p, "measured_at", x.MeasuredAt, today)
+}
+
+func (x *VitalSign) validate(p Problems, today time.Time) {
+	x.Code, x.MeasuredAt = lower(clean(x.Code)), clean(x.MeasuredAt)
+	required(p, "code", x.Code)
+	enum(p, "code", x.Code, vitalCodes)
+	pastDate(p, "measured_at", x.MeasuredAt, today)
+	if x.Value == nil || !validVitalNumber(*x.Value) {
+		p["value"] = "enter a positive measurement below 1000"
+	}
+	if deref(x.Code) == "blood_pressure" {
+		if x.Diastolic == nil || !validVitalNumber(*x.Diastolic) {
+			p["diastolic"] = "enter a positive diastolic pressure below 1000"
+		} else if x.Value != nil && *x.Diastolic > *x.Value {
+			p["diastolic"] = "cannot exceed systolic pressure"
+		}
+	} else if x.Diastolic != nil {
+		p["diastolic"] = "only applies to blood pressure"
+	}
+}
+
+func validVitalNumber(v float64) bool {
+	return v > 0 && v < 1000
 }
 
 func (x *Medication) validate(p Problems) {

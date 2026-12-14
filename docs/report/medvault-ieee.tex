@@ -13,17 +13,15 @@
 
 \title{MedVault for Traceable Personal Health Records}
 
-% Replace the author and affiliation fields before submitting.
-\author{\IEEEauthorblockN{Student Name(s)}
-\IEEEauthorblockA{Department of \textit{[Department]}\\
-\textit{[Institution]}\\
-Semester VII Minor Project \enspace|\enspace Roll No. \textit{[Roll Number(s)]}}}
+\author{\IEEEauthorblockN{Satya Pradhan, Kuldeep Singh Thakur, and Rahul Dhandore}
+\IEEEauthorblockA{Dr. Shyama Prasad Mukherjee International Institute of Information Technology, Naya Raipur\\
+Semester VII Minor Project}}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Patients often receive medical results as a mixture of PDFs, scans, and photographs. This report presents MedVault, an AI-assisted personal health record that organizes these documents into a timeline, laboratory trends, medication histories, and vital-sign readings. An asynchronous pipeline reads embedded PDF text or applies optical character recognition, extracts candidate facts, and normalizes names and units. Each fact retains a link to its source. A second validation stage gates access to the structured record, and a review queue allows users to check uncertain results against the original document. The system also surfaces cross-document changes and conflicts, answers supported questions with cited evidence, and creates revocable clinician-summary links. In a rules-only evaluation on 40 labelled synthetic documents, document-type accuracy was 100\%, laboratory and medication $F_1$ scores were 0.976 and 0.986, and 218 of 219 automatically accepted laboratory and medication candidates matched the benchmark definitions. Separate functional checks exercised multilingual OCR, handwriting review, and summary-link revocation.
+Patients often receive medical results as a mixture of PDFs, scans, and photographs. This report presents MedVault, an AI-assisted personal health record that organizes these documents into a timeline, laboratory trends, medication histories, and vital-sign readings. An asynchronous pipeline reads embedded PDF text or applies optical character recognition, extracts candidate facts, and normalizes names and units. Each fact retains a link to its source. A second validation stage gates access to the structured record, and a review queue allows users to check uncertain results against the original document. The system also surfaces cross-document changes and conflicts, answers supported questions with cited evidence, and creates revocable clinician-summary links. In a rules-only evaluation on 40 labelled synthetic documents, document-type accuracy was 100\%, laboratory and medication $F_1$ scores were 0.976 and 0.986, and 227 of 228 automatically accepted laboratory and medication candidates matched the benchmark definitions. Separate functional checks exercised multilingual OCR, handwriting review, and summary-link revocation.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -126,14 +124,16 @@ Fig.~\ref{fig:reviewconflict} illustrates a source-linked conflict. An accepted 
 
 \subsection{Record Copilot and Clinician Summary}
 
-\begin{figure}[!t]
+\begin{figure*}[!t]
   \centering
-  \includegraphics[width=\columnwidth]{record-copilot.png}
-  \caption{The record copilot retrieves a recorded hemoglobin result and cites the originating laboratory report.}
+  \includegraphics[width=0.9\textwidth]{record-copilot.png}
+  \caption{Live Copilot response using local Llama 3.1 8B. Both ALT and bilirubin comparisons link to the two dated synthetic reports.}
   \label{fig:copilot}
-\end{figure}
+\end{figure*}
 
-The copilot answers supported questions using structured queries. When free-text retrieval is needed, it ranks profile-scoped OCR excerpts with full-text relevance and optional cosine similarity over hashed lexical features. It returns evidence with a document link, as in Fig.~\ref{fig:copilot}.
+The copilot retrieves confirmed records for questions about measurements, dates, and related findings. For lab comparisons, it pairs dated readings with matching units and links to both reports. When free-text retrieval is needed, it ranks OCR excerpts within the profile using full-text relevance and optional cosine similarity over hashed lexical features. A local Ollama model can turn this evidence into a cited answer. The system falls back to record evidence when model output is unavailable or fails validation. Fig.~\ref{fig:copilot} shows a comparison with its source links.
+
+The interface sends up to four earlier questions as context. A follow-up can reuse a clearly identified test and date, and an ambiguous reference prompts for clarification. The browser holds the transcript while the chat view is open. Refreshing or leaving that view clears the conversation.
 
 Owners can print a clinician summary or create a link with a one-hour, one-day, or seven-day expiry. A recipient sees the latest compact summary for the selected profile. The server stores a token digest, and the public response omits private document identifiers and source URLs. Owners can revoke access from the summary page.
 
@@ -141,7 +141,7 @@ Owners can print a clinician summary or create a link with a one-hour, one-day, 
 
 \subsection{Dataset and Scoring Protocol}
 
-The corpus comprised 40 labelled synthetic documents generated in the repository. It included 14 laboratory reports, 14 prescriptions, eight discharge summaries, and four other documents. The inputs were 20 text-layer PDFs, eight scanned PDFs, eight phone photographs, and four screenshots. The full-corpus run used the rules provider and the English Tesseract pack. Timing covered Python OCR, classification, and extraction.
+The corpus comprised 40 labelled synthetic documents generated in the repository. It included 14 laboratory reports, 14 prescriptions, eight discharge summaries, and four other documents. The inputs were 20 text-layer PDFs, eight scanned PDFs, eight phone photographs, and four screenshots. The 14 December 2026 run used commit \texttt{c90b39d}, the rules provider, and the English pack for Tesseract 5.5.4. Timing covered Python OCR, classification, and extraction.
 
 A laboratory candidate matched when its canonical test code agreed and its numeric reading was within 2\% of the labelled value. Medication matching used canonical medicine key, dose, dose unit, and frequency. Each labelled item could match at most one prediction. Precision \(P\), recall \(R\), and \(F_1=2PR/(P+R)\) were calculated from aggregate true-positive, false-positive, and false-negative counts. Auto-accept precision measures the share of automatically accepted laboratory and medication predictions that matched those definitions.
 
@@ -157,31 +157,34 @@ A laboratory candidate matched when its canonical test code agreed and its numer
     Input & $N$ & Lab $F_1$ & Med. $F_1$ & Auto $P$ \\
     \midrule
     Text-layer PDF & 20 & 1.000 & 1.000 & 1.000 \\
-    Scanned PDF & 8 & 1.000 & 0.938 & 0.972 \\
+    Scanned PDF & 8 & 1.000 & 0.938 & 0.973 \\
     Phone photo & 8 & 0.923 & 1.000 & 1.000 \\
     Screenshot & 4 & 0.909 & 1.000 & 1.000 \\
     \midrule
-    Overall & 40 & 0.976 & 0.986 & 0.995 \\
+    Overall & 40 & 0.976 & 0.986 & 0.996 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-Table~\ref{tab:results} summarizes the full run. All 40 document types and dates matched their labels. The harness matched 162 lab results and 73 medications. Of 240 laboratory and medication predictions, 219 met the auto-accept criteria and 218 of those matched the labels. The mean time for the measured Python stages was 0.36~s per document on the development host.
+Table~\ref{tab:results} summarizes the full run. All 40 document types and dates matched their labels. The harness matched 162 lab results and 73 medications. Of 240 laboratory and medication predictions, 228 met the auto-accept criteria and 227 of those matched the labels. The mean time for the measured Python stages was 0.51~s per document on the development host.
 
 The photo and screenshot groups contained laboratory mismatches, and the scanned PDF group contained the medication mismatch. An earlier archived run used the local Llama~3.1~8B provider on a type-balanced subset of six documents. It reported laboratory and medication \(F_1\) scores of 1.000 and 0.875 and a mean time of 38.23~s per document. The difference in sample sizes limits direct comparison with the full-corpus run.
 
 \subsection{Functional Verification}
 
-Automated checks exercised normalization, grounding, API validation, profile authorization, and review persistence. Go integration tests used PostgreSQL with the real API router and processing code. The frontend passed type checking, component tests, and a production build. Browser walkthroughs with synthetic records exercised unit-normalized trends, source-linked allergy conflicts, vital-sign history, cited copilot answers, and summary-link revocation.
+Automated checks exercised normalization, grounding, API validation, profile authorization, and review persistence. The Go suite used PostgreSQL and the production API router. All 224 Python tests passed on the implementation at commit \texttt{c90b39d}. Earlier frontend checks covered type checking, component tests, and a production build. Browser walkthroughs with synthetic records exercised unit-normalized trends, source-linked allergy conflicts, vital-sign history, cited copilot answers, and summary-link revocation.
 
-A test image containing English, Hindi, and Telugu exercised multilingual OCR. A separate synthetic handwriting-style prescription produced a medicine and vital-sign candidates using the local Qwen3-VL model. All handwriting-derived candidates entered Review. These checks establish behavior for the exercised examples. The quantitative corpus measures laboratory and medication extraction using the matching criteria above.
+Live tests with local Ollama and \texttt{llama3.1:8b} used two synthetic lab reports. Asked what changed, Copilot reported that ALT rose from 48 to 77~U/L and cited both reports. The follow-up retained the readings and flags. The questions ``How's my health?'' and ``Anything off?'' returned summaries of confirmed findings with sources. Go regression tests also covered date-specific lookups, ambiguous references and date clarification.
+
+In a controlled retest, one discharge image per language produced medication, diagnosis, allergy, and follow-up candidates in English, Hindi, and Telugu. The Hindi and Telugu clinical items went to Review, and the Telugu discharge-date label remained unresolved. In a separate four-prescription handwriting retest with local \texttt{qwen3.5:9b}, all candidates entered Review. Ten of ten checked medication name, strength, and unit combinations matched those specimens. These checks cover the sampled documents and fields. The quantitative corpus measures laboratory and medication extraction using the matching criteria above.
 
 \section{Limitations and Future Work}
 
 The rules and synthetic corpus were developed within the same project. Familiar labels and layouts may favor the extractor, and the small format groups make their scores sensitive to individual cases. An independent corpus could measure performance on more varied scans, uncommon terminology, and conflicting reports. Separate labels for vital signs, reference intervals, handwriting, and multilingual fields would support broader quantitative evaluation.
 
-Handwriting accuracy depends on legibility and the configured vision model. Multilingual OCR transcribes the original script, while structured extraction depends on the labels and layouts recognized by the pipeline. The current copilot applies defined query patterns and bounded excerpt retrieval. A future usability study could examine whether source links and the review workflow help users identify errors and answer practical questions about their records.
+Handwriting accuracy depends on legibility and the configured vision model. Dosing instructions require a separate evaluation. Multilingual OCR transcribes the original script, while structured extraction depends on the labels and layouts recognized by the pipeline. Copilot answers depend on the confirmed facts and retrieved excerpts. Questions spanning several reports or topics require broader citation testing. A future usability study could examine whether source links and the review workflow help users identify errors and answer practical questions about their records.
 
+\newpage
 \section{Conclusion}
 
 MedVault brings original files and reviewed facts into a single source-linked personal health record. Deterministic normalization, backend validation, and human review make the extraction process inspectable. On the synthetic benchmark, the rules pipeline achieved $F_1$ scores of 0.976 for laboratory values and 0.986 for medications. Functional verification demonstrated source-linked trends, alerts, vital-sign views, cited answers, and time-limited sharing.

@@ -8,6 +8,19 @@ import (
 
 func ptr[T any](v T) *T { return &v }
 
+func TestCopilotMatchesBilirubinWithoutConfusingItsFractions(t *testing.T) {
+	r := recordSnapshot{Labs: []LabPoint{
+		{code: "bilirubin_total", name: "Total Bilirubin"},
+		{code: "bilirubin_direct", name: "Bilirubin (Direct)"},
+	}}
+	if matches := r.labMatches("compare my bilirubin readings"); len(matches) != 2 {
+		t.Fatalf("expected a general bilirubin question to include both recorded fractions: %v", matches)
+	}
+	if matches := r.labMatches("what was my direct bilirubin"); len(matches) != 1 || matches["bilirubin_direct"] == "" {
+		t.Fatalf("expected only the requested fraction: %v", matches)
+	}
+}
+
 func TestBuildMedications(t *testing.T) {
 	today := time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

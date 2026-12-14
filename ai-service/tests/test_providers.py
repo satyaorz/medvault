@@ -108,6 +108,29 @@ def test_pipeline_uses_llm_output_with_grounding_and_agreement(monkeypatch):
     assert response.document.date == "2026-08-15"
 
 
+@pytest.mark.parametrize("row,model_fields,expected_flag,issues", [
+    ("ALT 77H U/L < 41", "ALT|77|U/L|< 41|High", "high", []),
+    ("ALT 77 U/L < 41", "ALT|77|U/L|< 41|L", "high", ["lab flag was not found in the source quote"]),
+    ("ALT 77L U/L < 41", "ALT|77|U/L|< 41|H", "low", [
+        "the printed flag differs from the result of applying the printed range",
+        "the extracted flag differs from the printed flag",
+    ]),
+    ("Hemoglobin : 10.7 gm% (13.0 - 17.0)", "Hemoglobin|10.7|gm%|13.0 - 17.0|L", "low", []),
+    ("MCV : 80.0 fL (83.0 - 101.0)", "MCV|80|fL|83.0 - 101.0|L", "low", []),
+    ("Calcium : 10.4 mg/dL (8.6 - 10.3)", "Calcium|10.4|mg/dL|8.6 - 10.3|High", "high", []),
+    ("SGPT (ALT) : 48 U/L (< 41)", "ALT|48|U/L|< 41|H", "high", []),
+    ("ALT 30 U/L < 41", "ALT|30|U/L|< 41|Normal", "normal", []),
+    ("ALT 41 U/L < 41", "ALT|41|U/L|< 41|Normal", "normal", ["lab flag was not found in the source quote"]),
+    ("ALT 77 U/L", "ALT|77|U/L||H", None, ["lab flag was not found in the source quote"]),
+])
+def test_pipeline_checks_a_model_lab_flag_against_its_source(row, model_fields, expected_flag, issues, monkeypatch):
+    provider = _ollama(Recorder([_ollama_reply({"labs": [f"1|{model_fields}"]})]))
+    monkeypatch.setattr(pipeline, "select_provider", lambda settings=None, requested=None: provider)
+    item, = pipeline.extract(row, "lab_report").items
+    assert item.data["flag"] == expected_flag
+    assert item.issues == issues
+
+
 def test_pipeline_falls_back_to_rules_when_llm_fails(monkeypatch):
     def boom(request):
         raise httpx.ConnectError("connection refused")

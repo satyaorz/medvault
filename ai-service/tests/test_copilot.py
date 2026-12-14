@@ -90,3 +90,53 @@ def test_copilot_orders_dated_evidence_without_changing_citations(local_model):
         "Hemoglobin 14.2 g/dL on 2026-01-12",
         "Hemoglobin 12.4 g/dL on 2026-09-02",
     ]
+
+
+@pytest.mark.parametrize(("text", "status"), [
+    ("Your ALT rose from 48 U/L to 77 U/L.", 200),
+    ("Your ALT rose from 48 U/L to 77 U/L and became high.", 422),
+    ("Reports were dated 2025-08-17 and 2026-08-05.", 422),
+    ("Your ALT was 77 U/L in the later report.", 422),
+    ("Your ALT fell from 77 U/L to 48 U/L.", 422),
+    ("ALT was 77 U/L on 2025-08-17 and 48 U/L on 2026-08-05.", 422),
+    ("ALT was 48 U/L on 2025-08-17 and 77 U/L on 2026-08-05.", 200),
+])
+def test_lab_comparison_reply_requires_before_and_after_readings(local_model, text, status):
+    calls = local_model({"text": text, "sources": [1]})
+    result = TestClient(app).post("/copilot/answer", json={
+        "question": "What reading changed? Are they serious?",
+        "lab_comparison": True,
+        "evidence": ["ALT (SGPT)\n2025-08-17 48 U/L\n2026-08-05 77 U/L"],
+    })
+    assert result.status_code == status
+    assert calls[0]["messages"][0]["content"] == copilot.LAB_COMPARISON_PROMPT
+
+
+@pytest.mark.parametrize(("sources", "status"), [([1], 200), ([], 422), ([2], 422)])
+def test_health_overview_renders_only_selected_recorded_facts(local_model, sources, status):
+    calls = local_model({"text": "You are in good health.", "sources": sources})
+    result = TestClient(app).post("/copilot/answer", json={
+        "question": "hows my health?", "record_overview": True,
+        "evidence": ["ALT (SGPT)\n77 U/L · 2026-08-05"],
+    })
+    assert result.status_code == status
+    assert calls[0]["messages"][0]["content"] == copilot.RECORD_OVERVIEW_PROMPT
+    if status == 200:
+        assert result.json()["text"] == "Here are the key findings in your confirmed records.\n\nALT (SGPT) was 77 U/L on 2026-08-05. [1]"
+
+
+@pytest.mark.parametrize(("answer", "status"), [
+    ({"part_1": "ALT changed from 48 to 77 U/L.", "part_2": "A penicillin allergy is documented."}, 200),
+    ({"part_1": "ALT changed from 48 to 77 U/L."}, 422),
+    ({"part_1": "ALT changed from 48 to 77 U/L.", "part_2": "Penicillin was prescribed on the 24th."}, 422),
+])
+def test_combined_reply_grounds_each_part_in_its_own_sources(local_model, answer, status):
+    local_model(answer)
+    result = TestClient(app).post("/copilot/answer", json={
+        "question": "Compare ALT and tell me if a penicillin allergy is documented.",
+        "evidence": ["ALT 48 U/L", "ALT 77 U/L", "Penicillin allergy"],
+        "evidence_groups": [[1, 2], [3]],
+    })
+    assert result.status_code == status
+    if status == 200:
+        assert result.json()["text"] == "ALT changed from 48 to 77 U/L. [1] [2]\n\nA penicillin allergy is documented. [3]"

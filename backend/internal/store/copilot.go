@@ -14,9 +14,10 @@ import (
 const copilotLimit = 8
 
 type CopilotEvidence struct {
-	Label   string         `json:"label"`
-	Detail  string         `json:"detail,omitempty"`
-	Sources []RecordSource `json:"sources"`
+	Label       string         `json:"label"`
+	Detail      string         `json:"detail,omitempty"`
+	Sources     []RecordSource `json:"sources"`
+	ModelDetail string         `json:"-"`
 }
 
 type CopilotAnswer struct {
@@ -24,6 +25,11 @@ type CopilotAnswer struct {
 	Evidence            []CopilotEvidence `json:"evidence"`
 	PrescriptionIssuers bool              `json:"-"`
 	RecordAnswer        bool              `json:"-"`
+	LabComparison       bool              `json:"-"`
+	AskedSignificance   bool              `json:"-"`
+	ComparisonFlags     string            `json:"-"`
+	RecordOverview      bool              `json:"-"`
+	EvidenceGroups      [][]int           `json:"-"`
 }
 
 func (s *Store) AskRecords(ctx context.Context, userID, profileID, question string, history ...string) (*CopilotAnswer, error) {
@@ -40,21 +46,52 @@ func (s *Store) AskRecords(ctx context.Context, userID, profileID, question stri
 	if err != nil {
 		return nil, err
 	}
-	questionKey := recordKey(question)
-	if asksForPrescriptionIssuers(questionKey) {
+	parts := splitCopilotQuestion(question)
+	if len(parts) == 1 && asksForPrescriptionIssuers(recordKey(parts[0])) {
 		return prescriptionIssuers(ctx, tx, profile.ID)
 	}
 	record, err := s.readRecord(ctx, tx, profile)
 	if err != nil {
 		return nil, err
 	}
-	questionKey = record.resolveReadingFollowUp(questionKey, history)
-	answer := record.answerFromFacts(questionKey, s.Today())
+	answers := make([]*CopilotAnswer, 0, len(parts))
+	for _, part := range parts {
+		answer, err := record.answerQuestion(ctx, tx, recordKey(part), history, s.Today())
+		if err != nil {
+			return nil, err
+		}
+		answers = append(answers, answer)
+	}
+	if len(answers) == 1 {
+		return answers[0], nil
+	}
+	return combineCopilotAnswers(parts, answers), nil
+}
+
+func (r *recordSnapshot) answerQuestion(ctx context.Context, tx pgx.Tx, questionKey string, history []string, today time.Time) (*CopilotAnswer, error) {
+	if asksForPrescriptionIssuers(questionKey) {
+		return prescriptionIssuers(ctx, tx, r.Profile.ID)
+	}
+	if asksForHealthOverview(questionKey) {
+		return r.healthOverview(today), nil
+	}
+	if scoped := r.scopedLabAnswer(questionKey, today); scoped != nil {
+		return scoped, nil
+	}
+	if clarification := r.answerVagueReading(questionKey, history, today); clarification != nil {
+		return clarification, nil
+	}
+	questionKey = r.resolveReadingFollowUp(questionKey, history)
+	if r.asksForLabComparison(questionKey, history) {
+		return r.compareLabReadings(questionKey), nil
+	}
+	answer := r.answerFromFacts(questionKey, today)
+	answer.AskedSignificance = asksSignificance(questionKey)
 	if answer.RecordAnswer || len(answer.Evidence) > 0 {
 		answer.Evidence = answer.Evidence[:min(len(answer.Evidence), copilotLimit)]
 		return answer, nil
 	}
-	excerpts, err := recordExcerpts(ctx, tx, profileID, questionKey)
+	excerpts, err := recordExcerpts(ctx, tx, r.Profile.ID, questionKey)
 	if err != nil {
 		return nil, err
 	}
@@ -110,14 +147,28 @@ func queryKeywords(question string, labels ...string) []string {
 }
 
 func asksForPreviousReading(question string) bool {
-	return hasAnyTerm(question, "before that", "before the latest", "second most recent") ||
+	return hasAnyTerm(question, "before that", "before the latest", "second most recent", "earlier one") ||
 		(hasTerm(question, "previous") && !hasAnyTerm(question, "readings", "values", "results", "history"))
 }
 
 func (r *recordSnapshot) labMatches(question string) map[string]string {
 	matches := map[string]string{}
 	for _, lab := range r.Labs {
-		for _, alias := range []string{lab.name, lab.code, valueOrEmpty(lab.TestNameOriginal)} {
+		base, _, _ := strings.Cut(lab.name, " (")
+		aliases := []string{lab.name, lab.code, valueOrEmpty(lab.TestNameOriginal)}
+		if group, qualifier, ok := strings.Cut(lab.code, "_"); ok {
+			switch qualifier {
+			case "total", "direct", "indirect":
+				aliases = append(aliases, qualifier+" "+group)
+				if hasAnyTerm(question, "total "+group, "direct "+group, "indirect "+group,
+					group+" total", group+" direct", group+" indirect") {
+					base = ""
+				} else {
+					base = group
+				}
+			}
+		}
+		for _, alias := range append(aliases, base) {
 			if hasTerm(question, recordKey(alias)) {
 				matches[lab.code] = recordKey(lab.name)
 			}
@@ -127,7 +178,7 @@ func (r *recordSnapshot) labMatches(question string) map[string]string {
 }
 
 func (r *recordSnapshot) resolveReadingFollowUp(question string, history []string) string {
-	if !asksForPreviousReading(question) || len(queryKeywords(question, "before", "reading", "one", "second", "level", "most", "recent", "latest")) != 0 {
+	if !asksForPreviousReading(question) || len(queryKeywords(question, "before", "earlier", "reading", "one", "second", "level", "most", "recent", "latest")) != 0 {
 		return question
 	}
 	for i := len(history) - 1; i >= 0; i-- {
@@ -144,8 +195,135 @@ func (r *recordSnapshot) resolveReadingFollowUp(question string, history []strin
 		for _, subject := range subjects {
 			return question + " " + subject
 		}
+		if !asksForPreviousReading(prior) && !vagueReadingQuestion(prior) {
+			break
+		}
 	}
 	return question
+}
+
+func comparesReadings(question string) bool {
+	return hasAnyTerm(question, "change", "changes", "changed", "compare", "comparison", "difference", "differences",
+		"trend", "trends", "went up", "went down", "increased", "decreased", "improved", "worsened")
+}
+
+func asksSignificance(question string) bool {
+	return hasAnyTerm(question, "serious", "concerning", "concerned", "worried", "worry", "dangerous", "urgent",
+		"that normal", "this normal", "it normal", "that okay", "this okay", "it okay", "that bad", "this bad")
+}
+
+func (r *recordSnapshot) asksForLabComparison(question string, history []string) bool {
+	if len(r.labMatches(question)) > 0 || asksForPreviousReading(question) {
+		return false
+	}
+	followUp := func(q string) bool {
+		return comparesReadings(q) || asksSignificance(q) || hasAnyTerm(q, "which readings", "which results", "which ones", "what about those")
+	}
+	if mentionsLabRecords(question) {
+		return comparesReadings(question) || asksSignificance(question)
+	}
+	if !followUp(question) || hasAnyTerm(question, "vital", "vitals", "blood pressure", "pulse", "weight", "medicine", "medication",
+		"prescription", "allergy", "allergies", "diagnosis", "diagnoses") {
+		return false
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		prior := recordKey(history[i])
+		if mentionsLabRecords(prior) {
+			return true
+		}
+		if !followUp(prior) {
+			break
+		}
+	}
+	return false
+}
+
+func labComparisonPriority(c labComparison) int {
+	flag := valueOrEmpty(c.Later.Flag)
+	if flag == "high" || flag == "low" {
+		if differentKnown(c.Earlier.Flag, c.Later.Flag) {
+			return 0
+		}
+		return 1
+	}
+	if c.noteworthy() {
+		return 2
+	}
+	return 3
+}
+
+func comparisonFlagNote(c labComparison) string {
+	name := c.Later.name
+	first, last := valueOrEmpty(c.Earlier.Flag), valueOrEmpty(c.Later.Flag)
+	if last == "" || (first != "high" && first != "low" && last == "normal") {
+		return ""
+	}
+	if first == last {
+		return name + " was flagged " + last + " on both reports."
+	}
+	if first != "" {
+		return name + " went from " + first + " to " + last + " on the recorded flags."
+	}
+	return "The later " + name + " result was flagged " + last + "."
+}
+
+func (r *recordSnapshot) compareLabReadings(question string) *CopilotAnswer {
+	out := &CopilotAnswer{LabComparison: true, AskedSignificance: asksSignificance(question), Evidence: []CopilotEvidence{}}
+	pairs := r.labComparisons()
+	if len(pairs) == 0 {
+		out.RecordAnswer = true
+		out.Answer = "I need two confirmed readings for the same lab test on different dates with matching units to compare them."
+		return out
+	}
+	// Keep the newest comparable pair for each test.
+	latest := map[string]labComparison{}
+	for _, pair := range pairs {
+		key := pair.Later.code
+		if previous, ok := latest[key]; !ok || pair.Later.MeasuredAt >= previous.Later.MeasuredAt {
+			latest[key] = pair
+		}
+	}
+	changes := make([]labComparison, 0, len(latest))
+	for _, pair := range latest {
+		if *pair.Earlier.Value != *pair.Later.Value || differentKnown(pair.Earlier.Flag, pair.Later.Flag) {
+			changes = append(changes, pair)
+		}
+	}
+	sort.Slice(changes, func(i, j int) bool {
+		// Show newly flagged results first, then tests that are still flagged.
+		a, b := changes[i], changes[j]
+		if p, q := labComparisonPriority(a), labComparisonPriority(b); p != q {
+			return p < q
+		}
+		if a.Later.MeasuredAt != b.Later.MeasuredAt {
+			return a.Later.MeasuredAt > b.Later.MeasuredAt
+		}
+		return a.Later.code < b.Later.code
+	})
+	if len(changes) == 0 {
+		out.RecordAnswer = true
+		out.Answer = "The latest comparable lab readings show the same values and no changes in their recorded flags."
+		return out
+	}
+	lines := make([]string, 0, min(len(changes), copilotLimit))
+	var flagNotes []string
+	for i, pair := range changes[:min(len(changes), copilotLimit)] {
+		first, last := pair.Earlier, pair.Later
+		out.Evidence = append(out.Evidence, CopilotEvidence{
+			Label: last.name, Detail: first.MeasuredAt + " " + labDescription(first) + "\n" + last.MeasuredAt + " " + labDescription(last),
+			Sources: []RecordSource{r.source(first.DocumentID, ""), r.source(last.DocumentID, "")},
+			ModelDetail: first.MeasuredAt + " " + withRecordUnit(*first.Value, first.Unit) + "\n" +
+				last.MeasuredAt + " " + withRecordUnit(*last.Value, last.Unit),
+		})
+		if note := comparisonFlagNote(pair); note != "" && len(flagNotes) < 3 {
+			flagNotes = append(flagNotes, fmt.Sprintf("%s [%d]", note, i+1))
+		}
+		lines = append(lines, fmt.Sprintf("%s went from %s on %s to %s on %s. [%d]",
+			last.name, labDescription(first), first.MeasuredAt, labDescription(last), last.MeasuredAt, i+1))
+	}
+	out.Answer = "I compared the latest confirmed readings for each lab test.\n\n" + strings.Join(lines, "\n")
+	out.ComparisonFlags = strings.Join(flagNotes, " ")
+	return out
 }
 
 func (r *recordSnapshot) answerAllergyConflicts(question string) *CopilotAnswer {

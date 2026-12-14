@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"medvault/internal/aiclient"
 	"medvault/internal/store"
 )
 
@@ -54,6 +55,14 @@ func (s *Server) askRecords(w http.ResponseWriter, r *http.Request) {
 		*store.CopilotAnswer
 		Model string `json:"model,omitempty"`
 	}{CopilotAnswer: out}
+	writeAnswer := func() {
+		if response.AskedSignificance {
+			response.Answer += "\n\nA clinician can assess what the results mean for you in the context of your health."
+		} else if response.RecordOverview && len(response.Evidence) > 0 {
+			response.Answer += "\n\nThis is a summary of the records in your profile. A clinician can assess your overall health in context."
+		}
+		writeJSON(w, http.StatusOK, response)
+	}
 
 	if s.Copilot != nil && !response.RecordAnswer {
 		var searchQuestion string
@@ -68,20 +77,33 @@ func (s *Server) askRecords(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if response.RecordAnswer {
-			writeJSON(w, http.StatusOK, response)
+			writeAnswer()
 			return
 		}
 		if response.PrescriptionIssuers {
 			if len(response.Evidence) == 0 {
-				writeJSON(w, http.StatusOK, response)
+				writeAnswer()
 				return
 			}
 			question = "Which facilities issued the prescriptions in this profile?"
 		}
+		if response.LabComparison {
+			searchQuestion = "Compare the latest confirmed readings in my lab reports."
+			if response.AskedSignificance {
+				question = "Which lab readings changed between the reports?"
+			}
+		} else if response.RecordOverview && len(response.EvidenceGroups) == 0 {
+			question = "What are the most recent documented results and findings in this profile?"
+			searchQuestion = ""
+		}
 		lines := make([]string, 0, len(response.Evidence))
 		for _, item := range response.Evidence {
-			parts := []string{item.Label, item.Detail}
-			if !response.PrescriptionIssuers {
+			detail := item.Detail
+			if item.ModelDetail != "" {
+				detail = item.ModelDetail
+			}
+			parts := []string{item.Label, detail}
+			if !response.PrescriptionIssuers && !response.LabComparison && !response.RecordOverview {
 				for _, source := range item.Sources {
 					parts = append(parts, "Document: "+source.Title+" · "+source.Date)
 					if source.Quote != "" {
@@ -92,14 +114,19 @@ func (s *Server) askRecords(w http.ResponseWriter, r *http.Request) {
 			line := []rune(strings.TrimSpace(strings.Join(parts, "\n")))
 			lines = append(lines, string(line[:min(700, len(line))]))
 		}
-		reply, err := s.Copilot.AnswerCopilotQuestion(ctx, question, searchQuestion, lines)
+		reply, err := s.Copilot.AnswerCopilotQuestion(ctx, question, searchQuestion, lines, aiclient.CopilotAnswerOptions{
+			LabComparison: response.LabComparison, RecordOverview: response.RecordOverview, EvidenceGroups: response.EvidenceGroups,
+		})
 		if err == nil && reply.Text != "" && reply.Model != "" &&
 			(!response.PrescriptionIssuers || mentionsIssuers(reply.Text, response.Evidence)) {
 			response.Answer = reply.Text
+			if response.ComparisonFlags != "" {
+				response.Answer += "\n\n" + response.ComparisonFlags
+			}
 			response.Model = reply.Model
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	writeAnswer()
 }
 
 func mentionsIssuers(answer string, evidence []store.CopilotEvidence) bool {

@@ -108,6 +108,201 @@ func TestCopilotFindsPrescriptionIssuersInsteadOfLabNumbers(t *testing.T) {
 	}
 }
 
+func TestCopilotComparesLabReadingsAndKeepsFollowUpContext(t *testing.T) {
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var in struct {
+			Evidence      []string `json:"evidence"`
+			LabComparison bool     `json:"lab_comparison"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || r.URL.Path != "/copilot/answer" ||
+			!in.LabComparison || len(in.Evidence) != 2 ||
+			!strings.Contains(in.Evidence[0], "2025-08-17 0.51 mg/dL\n2026-08-05 1.37 mg/dL") ||
+			!strings.Contains(in.Evidence[1], "2025-08-17 48 U/L\n2026-08-05 77 U/L") ||
+			strings.Contains(strings.Join(in.Evidence, " "), "325127") {
+			t.Errorf("expected only paired lab facts, got %s %+v (%v)", r.URL.Path, in, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"Your bilirubin increased from 0.51 to 1.37 mg/dL, and your ALT rose from 48 to 77 U/L. [1] [2]","model":"local-test"}`))
+	}))
+	defer model.Close()
+	e := newEnv(t, func(s *api.Server) { s.Copilot = aiclient.New(model.URL) })
+	owner := e.client(t)
+	pid := owner.register("copilot-lab-comparison@example.com")
+	path := "/api/profiles/" + pid + "/copilot"
+	ask := func(question string, history ...string) struct {
+		store.CopilotAnswer
+		Model string
+	} {
+		t.Helper()
+		r := owner.do("POST", path, map[string]any{"question": question, "history": history})
+		expect(t, r, http.StatusOK)
+		var answer struct {
+			store.CopilotAnswer
+			Model string
+		}
+		r.json(t, &answer)
+		return answer
+	}
+	first := recordDocumentFixture(t, owner, pid, "lab_report", "2025-08-17", "Lab No: 325127\nALT 48 U/L\nBilirubin 0.51 mg/dL", 53,
+		recordFact(t, "lab_result", `{"canonical_code":"alt","canonical_name":"ALT (SGPT)","value":48,"unit":"U/L","flag":"high"}`, "ALT 48 U/L"),
+		recordFact(t, "lab_result", `{"canonical_code":"bilirubin_total","canonical_name":"Bilirubin (Total)","value":0.51,"unit":"mg/dL","flag":"normal"}`, "Bilirubin 0.51 mg/dL"))
+	question := "what the major changes in the lab reports ?"
+	if answer := ask(question); len(answer.Evidence) != 0 || !strings.Contains(answer.Answer, "two confirmed readings") || calls.Load() != 0 {
+		t.Fatalf("a single report should not produce a comparison or send headers to the model: %+v", answer)
+	}
+	second := recordDocumentFixture(t, owner, pid, "lab_report", "2026-08-05", "Lab No: 814328\nALT 77 U/L\nBilirubin 1.37 mg/dL", 54,
+		recordFact(t, "lab_result", `{"canonical_code":"alt","canonical_name":"ALT (SGPT)","value":77,"unit":"U/L","flag":"high"}`, "ALT 77 U/L"),
+		recordFact(t, "lab_result", `{"canonical_code":"bilirubin_total","canonical_name":"Bilirubin (Total)","value":1.37,"unit":"mg/dL","flag":"high"}`, "Bilirubin 1.37 mg/dL"))
+	answer := ask(question)
+	if answer.Model != "local-test" || !strings.Contains(answer.Answer, "48 to 77 U/L") ||
+		!strings.Contains(answer.Answer, "ALT (SGPT) was flagged high on both reports.") || len(answer.Evidence) != 2 ||
+		answer.Evidence[0].Sources[0].DocumentID != first || answer.Evidence[0].Sources[1].DocumentID != second {
+		t.Fatalf("expected a sourced comparison: %+v", answer)
+	}
+	followUp := ask("what reading changed? and are they serious ?", question)
+	if followUp.Model != "local-test" || !strings.Contains(followUp.Answer, "0.51 to 1.37 mg/dL") ||
+		!strings.Contains(followUp.Answer, "A clinician can assess") || calls.Load() != 2 {
+		t.Fatalf("expected one grounded model answer per turn and a clinical boundary: %+v", followUp)
+	}
+}
+
+func TestCopilotOverviewAndMultiPartQuestions(t *testing.T) {
+	var calls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var in struct {
+			Evidence       []string `json:"evidence"`
+			Overview       bool     `json:"record_overview"`
+			EvidenceGroups [][]int  `json:"evidence_groups"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || r.URL.Path != "/copilot/answer" {
+			t.Errorf("unexpected model request: %s (%v)", r.URL.Path, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if in.Overview {
+			if len(in.Evidence) != 2 || !strings.Contains(in.Evidence[0], "77 U/L") || strings.Contains(in.Evidence[0], "48 U/L") {
+				t.Errorf("expected a current overview, got %+v", in.Evidence)
+			}
+			_, _ = w.Write([]byte(`{"text":"Your latest records list ALT at 77 U/L and a penicillin allergy. [1] [2]","model":"local-test"}`))
+			return
+		}
+		if len(in.EvidenceGroups) != 2 || len(in.EvidenceGroups[0]) != 2 || len(in.EvidenceGroups[1]) != 1 ||
+			len(in.Evidence) != 3 || !strings.Contains(in.Evidence[2], "Penicillin") {
+			t.Errorf("expected both lab readings and allergy evidence, got %+v", in)
+		}
+		_, _ = w.Write([]byte(`{"text":"ALT rose from 48 to 77 U/L. A penicillin allergy is recorded. [1] [2] [3]","model":"local-test"}`))
+	}))
+	defer model.Close()
+	e := newEnv(t, func(s *api.Server) { s.Copilot = aiclient.New(model.URL) })
+	owner := e.client(t)
+	pid := owner.register("copilot-overview@example.com")
+	path := "/api/profiles/" + pid + "/copilot"
+	ask := func(question string) struct {
+		store.CopilotAnswer
+		Model string
+	} {
+		t.Helper()
+		r := owner.do("POST", path, map[string]any{"question": question, "history": []string{"Show my previous lab results"}})
+		expect(t, r, http.StatusOK)
+		var answer struct {
+			store.CopilotAnswer
+			Model string
+		}
+		r.json(t, &answer)
+		return answer
+	}
+	if answer := ask("hows my health ?"); len(answer.Evidence) != 0 || calls.Load() != 0 || !strings.Contains(answer.Answer, "no confirmed findings") {
+		t.Fatalf("an empty profile should not produce a health assessment: %+v", answer)
+	}
+	old := recordDocumentFixture(t, owner, pid, "lab_report", "2025-08-17", "ALT 48 U/L (high)", 63,
+		recordFact(t, "lab_result", `{"canonical_code":"alt","canonical_name":"ALT (SGPT)","value":48,"unit":"U/L","flag":"high"}`, "ALT 48 U/L"))
+	latest := recordDocumentFixture(t, owner, pid, "lab_report", "2026-08-05", "ALT 77 U/L (high)", 64,
+		recordFact(t, "lab_result", `{"canonical_code":"alt","canonical_name":"ALT (SGPT)","value":77,"unit":"U/L","flag":"high"}`, "ALT 77 U/L"))
+	allergy := recordDocumentFixture(t, owner, pid, "prescription", "2026-08-06", "Drug allergies: Penicillin", 65,
+		recordFact(t, "allergy", `{"substance":"Penicillin","reaction":"rash"}`, "Drug allergies: Penicillin"))
+	if answer := ask("hows my health ?"); answer.Model != "local-test" || !strings.Contains(answer.Answer, "marked high") ||
+		!strings.Contains(answer.Answer, "A clinician can assess") || len(answer.Evidence) != 2 ||
+		answer.Evidence[0].Sources[0].DocumentID != latest || answer.Evidence[1].Sources[0].DocumentID != allergy {
+		t.Fatalf("overview omitted sourced readings or reported flags: %+v", answer)
+	}
+	answer := ask("Compare ALT between my reports and tell me whether a penicillin allergy is documented.")
+	if answer.Model != "local-test" || len(answer.Evidence) != 3 || !strings.Contains(answer.Answer, "penicillin allergy") ||
+		answer.Evidence[0].Sources[0].DocumentID != latest || answer.Evidence[1].Sources[0].DocumentID != old ||
+		answer.Evidence[2].Sources[0].DocumentID != allergy || calls.Load() != 2 {
+		t.Fatalf("multi-part answer omitted a requested fact or source: %+v", answer)
+	}
+}
+
+func TestCopilotKeepsDatesAndResolvesVagueReadingQuestions(t *testing.T) {
+	e := newEnv(t)
+	owner := e.client(t)
+	pid := owner.register("copilot-dates@example.com")
+	old := recordDocumentFixture(t, owner, pid, "lab_report", "2025-08-17", "ALT 48 U/L (high)", 119,
+		recordFact(t, "lab_result", `{"canonical_code":"alt","canonical_name":"ALT (SGPT)","value":48,"unit":"U/L","flag":"high"}`, "ALT 48 U/L"))
+	latest := recordDocumentFixture(t, owner, pid, "lab_report", "2026-08-05", "ALT 77 U/L (high)", 120,
+		recordFact(t, "lab_result", `{"canonical_code":"alt","canonical_name":"ALT (SGPT)","value":77,"unit":"U/L","flag":"high"}`, "ALT 77 U/L"))
+	path := "/api/profiles/" + pid + "/copilot"
+	ask := func(question string, history ...string) store.CopilotAnswer {
+		t.Helper()
+		r := owner.do("POST", path, map[string]any{"question": question, "history": history})
+		expect(t, r, http.StatusOK)
+		var answer store.CopilotAnswer
+		r.json(t, &answer)
+		return answer
+	}
+	for _, question := range []string{
+		"What was ALT in 2025?", "What was ALT on August 17, 2025?", "What was ALT in August 2025?",
+		"What was ALT on 2025-08-17?", "What was ALT on 17/08/2025?", "What was ALT before 2026?",
+	} {
+		if answer := ask(question); len(answer.Evidence) != 1 || answer.Evidence[0].Sources[0].DocumentID != old ||
+			!strings.Contains(answer.Answer, "48 U/L") || strings.Contains(answer.Answer, "77 U/L") {
+			t.Errorf("%q should only return the 2025 reading: %+v", question, answer)
+		}
+	}
+	if answer := ask("What was ALT after 2025?"); len(answer.Evidence) != 1 || answer.Evidence[0].Sources[0].DocumentID != latest {
+		t.Fatalf("the relative date should exclude the older report: %+v", answer)
+	}
+	if answer := ask("What was ALT on 05/08/2026?"); len(answer.Evidence) != 0 || !strings.Contains(answer.Answer, "Which date") {
+		t.Fatalf("an ambiguous date should ask for the month rather than match only the year: %+v", answer)
+	}
+	if answer := ask("August 5, 2026", "What was ALT on 05/08/2026?"); len(answer.Evidence) != 1 ||
+		answer.Evidence[0].Sources[0].DocumentID != latest {
+		t.Fatalf("a date clarification should keep the original test: %+v", answer)
+	}
+	if answer := ask("What was ALT in 2024?"); len(answer.Evidence) != 0 || !strings.Contains(answer.Answer, "2024") {
+		t.Fatalf("a missing period should not fall back to the latest value: %+v", answer)
+	}
+	if answer := ask("Compare ALT in 2024 and 2026"); len(answer.Evidence) != 1 || answer.Evidence[0].Sources[0].DocumentID != latest ||
+		!strings.Contains(answer.Answer, "couldn’t find a confirmed lab reading for 2024") {
+		t.Fatalf("a partial comparison should identify the missing period: %+v", answer)
+	}
+	if answer := ask("Was that normal?", "What was ALT in 2025?"); len(answer.Evidence) != 1 ||
+		answer.Evidence[0].Sources[0].DocumentID != old || !strings.Contains(answer.Answer, "48 U/L (high)") {
+		t.Fatalf("the follow-up should retain the earlier date and flag: %+v", answer)
+	}
+	if answer := ask("Is it serious?", "What was ALT in 2025?"); len(answer.Evidence) != 1 ||
+		answer.Evidence[0].Sources[0].DocumentID != old || !strings.Contains(answer.Answer, "48 U/L (high)") {
+		t.Fatalf("a severity follow-up should use the same dated reading: %+v", answer)
+	}
+	if answer := ask("What about before that?", "What was ALT in 2026?"); len(answer.Evidence) != 1 ||
+		answer.Evidence[0].Sources[0].DocumentID != old {
+		t.Fatalf("the prior reading should predate the reading in context: %+v", answer)
+	}
+	if answer := ask("What about before that?", "What was ALT in 2025?"); len(answer.Evidence) != 0 ||
+		!strings.Contains(answer.Answer, "couldn’t find a confirmed reading before") {
+		t.Fatalf("the earliest dated reading should have no prior reading: %+v", answer)
+	}
+	if answer := ask("Is this okay?"); len(answer.Evidence) != 0 || !strings.Contains(answer.Answer, "Which reading") {
+		t.Fatalf("an ambiguous question should ask which reading to use: %+v", answer)
+	}
+}
+
 func recordDocumentFixture(t *testing.T, c *client, pid, kind, date, text string, number int, facts ...store.NewItem) string {
 	t.Helper()
 	ctx := context.Background()

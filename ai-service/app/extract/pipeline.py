@@ -20,15 +20,15 @@ from app.config import Settings, get_settings
 from app.extract.anthropic_provider import AnthropicProvider
 from app.extract.ollama import OllamaProvider
 from app.extract.rules import _NO_ALLERGY as NO_ALLERGY
+from app.extract.rules import extract_rules, parse_lab_line
 from app.extract.vitals import extract_vitals
 from app.normalize.clinical_language import REGIONAL_SCRIPT
-from app.extract.rules import extract_rules
 from app.normalize.dates import parse_date, resolve_relative
 from app.normalize.grounding import GroundingIndex
-from app.normalize.labs import normalize_lab
+from app.normalize.labs import catalog, compute_flag, normalize_lab, parse_reference_range, printed_flag
 from app.normalize.medications import normalize_medication
-from app.normalize.text import clean, norm_key
-from app.schemas import DocumentMeta, ExtractedItem, ExtractResponse, RawExtraction
+from app.normalize.text import clean, norm_key, parse_number
+from app.schemas import DocumentMeta, ExtractedItem, ExtractResponse, RawExtraction, RawLab
 
 log = logging.getLogger(__name__)
 
@@ -131,18 +131,57 @@ class _Candidate:
         return str(d)
 
 
+def _ground_lab_flag(lab: RawLab, reference: str | None, citation: GroundingIndex) -> tuple[str | None, str | None]:
+    flag = lab.flag_as_written
+    if not flag:
+        return None, None
+
+    missing = "lab flag was not found in the source quote"
+    expected = printed_flag(flag)
+    if flag.strip().lower() == "normal":
+        expected = "normal"
+    if not expected:
+        return (flag, None) if citation.contains(flag) else (None, missing)
+
+    source = parse_lab_line(lab.source_text or "")
+    value = parse_number(lab.value_as_written)
+    if source is None or value is None or value != parse_number(source.value_as_written):
+        return None, missing
+
+    test, _ = catalog().lookup(lab.test_name_as_written or "")
+    source_test, _ = catalog().lookup(source.test_name_as_written or "")
+    if norm_key(lab.test_name_as_written or "") != norm_key(source.test_name_as_written or ""):
+        if test is None or test != source_test:
+            return None, missing
+
+    source_flag = printed_flag(source.flag_as_written)
+    if source_flag:
+        issue = None if source_flag == expected else "the extracted flag differs from the printed flag"
+        return source.flag_as_written, issue
+
+    # Providers can supply a flag derived from the row rather than printed on it.
+    # Leave the flag unset so normalization computes it from the verified range.
+    bounds = parse_reference_range(reference)
+    if (bounds == parse_reference_range(source.reference_range_as_written)
+            and value not in bounds
+            and (source.value_as_written or "").lstrip()[:1] not in {"<", ">", "≤", "≥"}
+            and compute_flag(value, *bounds) == expected):
+        return None, None
+    return None, missing
+
+
 def _lab_candidates(raw: RawExtraction, base_default: float) -> list[_Candidate]:
     out = []
     for lab in raw.lab_results:
         citation = GroundingIndex(lab.source_text or "")
-        reference, flag = lab.reference_range_as_written, lab.flag_as_written
+        reference = lab.reference_range_as_written
         evidence_issues = []
         if reference and not citation.contains(reference):
             reference = None
             evidence_issues.append("reference range was not found in the source quote")
-        if flag and not citation.contains(flag):
-            flag = None
-            evidence_issues.append("lab flag was not found in the source quote")
+        flag, flag_issue = _ground_lab_flag(lab, reference, citation)
+        if flag_issue:
+            evidence_issues.append(flag_issue)
         norm = normalize_lab(lab.test_name_as_written, lab.value_as_written, lab.unit_as_written,
                              reference, flag)
         if norm is None:

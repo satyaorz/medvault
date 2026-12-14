@@ -81,12 +81,19 @@ func (c *Client) RewriteCopilotQuestion(ctx context.Context, question string, hi
 	return &out, c.postJSON(ctx, "/copilot/rewrite", map[string]any{"question": question, "history": history}, &out)
 }
 
-func (c *Client) AnswerCopilotQuestion(ctx context.Context, question, searchQuestion string, evidence []string) (*CopilotReply, error) {
+type CopilotAnswerOptions struct {
+	LabComparison  bool    `json:"lab_comparison,omitempty"`
+	RecordOverview bool    `json:"record_overview,omitempty"`
+	EvidenceGroups [][]int `json:"evidence_groups,omitempty"`
+}
+
+func (c *Client) AnswerCopilotQuestion(ctx context.Context, question, searchQuestion string, evidence []string, options CopilotAnswerOptions) (*CopilotReply, error) {
 	in := struct {
 		Question       string   `json:"question"`
 		SearchQuestion string   `json:"search_question,omitempty"`
 		Evidence       []string `json:"evidence"`
-	}{question, searchQuestion, evidence}
+		CopilotAnswerOptions
+	}{question, searchQuestion, evidence, options}
 	var out CopilotReply
 	return &out, c.postJSON(ctx, "/copilot/answer", in, &out)
 }

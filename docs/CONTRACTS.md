@@ -185,11 +185,20 @@ fall back to the rules extractor and say `"provider": "rules"` whenever possible
 
 - `POST /copilot/rewrite` takes `{ question, history }`, with one to four earlier questions,
   and returns `{ text, model }` with a standalone search question.
-- `POST /copilot/answer` takes `{ question, search_question?, evidence }`, with up to eight
+- `POST /copilot/answer` takes `{ question, search_question?, evidence, lab_comparison?, record_overview?, evidence_groups? }`, with up to eight
   evidence strings. It returns `{ text, model }` with numbered references when evidence is
   used, or a clarification or greeting when the evidence array is empty. Both endpoints use
   the configured local Ollama model. Invalid output or an unavailable model lets the Go API
   return the record search results.
+- Lab comparisons use paired confirmed readings with matching units and separate dates. Each
+  evidence item links to both reports. A contextual follow-up uses those pairs, and the answer
+  describes recorded changes and flags.
+- Lab questions with a date or period use readings from that period. A vague follow-up can use
+  a clearly identified reading from the previous question. An ambiguous reference prompts for
+  a test or date. An ambiguous numeric date prompts for a written month or an ISO date.
+- For a record overview, Ollama selects confirmed findings and the app displays their recorded
+  values and sources. Distinct requests in one question receive separate evidence groups and
+  cited replies. A missing group is called out in the record-based reply.
 
 ---
 

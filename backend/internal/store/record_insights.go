@@ -229,8 +229,17 @@ func medicationDescription(event MedicationEvent) string {
 	return strings.Join(parts, " · ")
 }
 
-func (r *recordSnapshot) labChanges() []RecordInsight {
-	out := []RecordInsight{}
+type labComparison struct {
+	Earlier, Later LabPoint
+}
+
+func (c labComparison) noteworthy() bool {
+	delta := math.Abs(*c.Later.Value - *c.Earlier.Value)
+	return differentKnown(c.Earlier.Flag, c.Later.Flag) || delta/math.Max(math.Abs(*c.Earlier.Value), 1e-9) >= 0.10
+}
+
+func (r *recordSnapshot) labComparisons() []labComparison {
+	var out []labComparison
 	type readingKey struct{ Test, Unit, Date, DocumentID string }
 	readings := map[readingKey]LabPoint{}
 	for _, p := range r.Labs {
@@ -257,12 +266,19 @@ func (r *recordSnapshot) labChanges() []RecordInsight {
 			(point.Unit == nil && strings.HasPrefix(point.code, "raw:")) {
 			continue
 		}
-		// This is a record comparison threshold, independent of clinical significance.
-		delta := math.Abs(*point.Value - *prior.Value)
-		flagChanged := differentKnown(prior.Flag, point.Flag)
-		if !flagChanged && delta/math.Max(math.Abs(*prior.Value), 1e-9) < 0.10 {
+		out = append(out, labComparison{Earlier: prior, Later: point})
+	}
+	return out
+}
+
+func (r *recordSnapshot) labChanges() []RecordInsight {
+	out := []RecordInsight{}
+	for _, c := range r.labComparisons() {
+		// This threshold controls which changes to display, independently of clinical significance.
+		if !c.noteworthy() {
 			continue
 		}
+		prior, point := c.Earlier, c.Later
 		note := labDescription(prior) + " → " + labDescription(point)
 		change := newInsight("lab_movement", point.name, note, r.source(point.DocumentID, ""), r.source(prior.DocumentID, ""))
 		change.Date = point.MeasuredAt

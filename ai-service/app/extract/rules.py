@@ -108,7 +108,9 @@ def extract_document_meta(text: str, doc_type: str) -> RawDocument:
 # --------------------------------------------------------------------------- labs
 
 _VALUE_TOKEN = re.compile(r"(?<![A-Za-z0-9.^/])([<>]=?\s*)?(\d[\d,]*(?:\.\d+)?)(?![\d.]*[A-Za-z]*\^)")
-_FLAG_TOKEN = re.compile(r"^\s*(\*?[HL]\b|high\b|low\b|↑|↓|\*)", re.I)
+_FLAG = r"\*?(?:[HL]|high|low|hi|lo)\b|↑|↓|\*"
+_FLAG_TOKEN = re.compile(rf"^\s*\(?\s*({_FLAG})\)?", re.I)
+_TRAILING_FLAG = re.compile(rf"\s+\(?\s*({_FLAG})\s*\)?\s*$", re.I)
 _RANGE_IN_REST = re.compile(
     r"\(?\s*(?:\d[\d,]*(?:\.\d+)?\s*(?:-|–|to)\s*\d[\d,]*(?:\.\d+)?|(?:<=?|>=?|≤|≥|up\s*to|upto)\s*\d[\d,]*(?:\.\d+)?)\s*\)?",
     re.I,
@@ -162,6 +164,11 @@ def parse_lab_line(line: str) -> RawLab | None:
         if range_match:
             range_text = range_match.group(0).strip(" ()")
             rest = rest[: range_match.start()] + " " + rest[range_match.end():]
+        if flag is None:
+            flag_match = _TRAILING_FLAG.search(rest)
+            if flag_match and not rest[:flag_match.start()].rstrip().endswith("/"):
+                flag = flag_match.group(1).strip("*") or "*"
+                rest = rest[:flag_match.start()]
         unit = None
         for chunk in rest.split():
             chunk = chunk.strip("()[],;")

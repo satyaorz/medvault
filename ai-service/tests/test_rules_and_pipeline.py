@@ -73,6 +73,18 @@ def test_pipeline_lab_report_contract_shape():
         assert set(item.model_dump()) == {"kind", "data", "source_text", "confidence", "grounded", "issues"}
 
 
+def test_lab_flag_next_to_value_is_grounded_in_its_row():
+    for row in ("ALT 77H U/L < 41", "ALT 77 (H) U/L < 41", "ALT 77 U/L < 41 H"):
+        item, = extract(row, "lab_report").items
+        assert item.source_text == row
+        assert (item.data["value"], item.data["flag"], item.data["reference_high"]) == (77, "high", 41)
+        assert item.grounded and item.confidence >= 0.85 and not item.issues
+
+    item, = extract("ALT 77L U/L < 41", "lab_report").items
+    assert item.data["flag"] == "low"
+    assert item.issues == ["the printed flag differs from the result of applying the printed range"]
+
+
 def test_pipeline_prescription():
     response = extract(PRESCRIPTION, "prescription")
     meds = {item.data["canonical_key"]: item.data for item in _by_kind(response, "medication")}

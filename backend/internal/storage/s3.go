@@ -23,6 +23,7 @@ func New(endpoint, accessKey, secretKey, bucket string, useSSL bool) (*Store, er
 		Creds:        credentials.NewStaticV4(accessKey, secretKey, ""),
 		Secure:       useSSL,
 		BucketLookup: minio.BucketLookupPath,
+		MaxRetries:   3,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("s3 client: %w", err)
@@ -86,6 +87,12 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 }
 
 func (s *Store) Ping(ctx context.Context) error {
-	_, err := s.client.BucketExists(ctx, s.bucket)
-	return err
+	exists, err := s.client.BucketExists(ctx, s.bucket)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return errors.New("document storage bucket does not exist")
+	}
+	return nil
 }

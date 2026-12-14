@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -22,9 +23,10 @@ type CopilotAnswer struct {
 	Answer              string            `json:"answer"`
 	Evidence            []CopilotEvidence `json:"evidence"`
 	PrescriptionIssuers bool              `json:"-"`
+	RecordAnswer        bool              `json:"-"`
 }
 
-func (s *Store) AskRecords(ctx context.Context, userID, profileID, question string) (*CopilotAnswer, error) {
+func (s *Store) AskRecords(ctx context.Context, userID, profileID, question string, history ...string) (*CopilotAnswer, error) {
 	question = strings.TrimSpace(question)
 	if question == "" || utf8.RuneCountInString(question) > 500 {
 		return nil, &ValidationError{Problems: map[string]string{"question": "enter a question of 1 to 500 characters"}}
@@ -46,8 +48,9 @@ func (s *Store) AskRecords(ctx context.Context, userID, profileID, question stri
 	if err != nil {
 		return nil, err
 	}
+	questionKey = record.resolveReadingFollowUp(questionKey, history)
 	answer := record.answerFromFacts(questionKey, s.Today())
-	if len(answer.Evidence) > 0 {
+	if answer.RecordAnswer || len(answer.Evidence) > 0 {
 		answer.Evidence = answer.Evidence[:min(len(answer.Evidence), copilotLimit)]
 		return answer, nil
 	}
@@ -106,28 +109,130 @@ func queryKeywords(question string, labels ...string) []string {
 	return words
 }
 
+func asksForPreviousReading(question string) bool {
+	return hasAnyTerm(question, "before that", "before the latest", "second most recent") ||
+		(hasTerm(question, "previous") && !hasAnyTerm(question, "readings", "values", "results", "history"))
+}
+
+func (r *recordSnapshot) labMatches(question string) map[string]string {
+	matches := map[string]string{}
+	for _, lab := range r.Labs {
+		for _, alias := range []string{lab.name, lab.code, valueOrEmpty(lab.TestNameOriginal)} {
+			if hasTerm(question, recordKey(alias)) {
+				matches[lab.code] = recordKey(lab.name)
+			}
+		}
+	}
+	return matches
+}
+
+func (r *recordSnapshot) resolveReadingFollowUp(question string, history []string) string {
+	if !asksForPreviousReading(question) || len(queryKeywords(question, "before", "reading", "one", "second", "level", "most", "recent", "latest")) != 0 {
+		return question
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		prior := recordKey(history[i])
+		subjects := r.labMatches(prior)
+		for _, vital := range r.Vitals {
+			if hasAnyTerm(prior, vitalQuestionTerms[vital.Code]...) {
+				subjects[vital.Code] = recordKey(vital.Label)
+			}
+		}
+		if len(subjects) > 1 {
+			break
+		}
+		for _, subject := range subjects {
+			return question + " " + subject
+		}
+	}
+	return question
+}
+
+func (r *recordSnapshot) answerAllergyConflicts(question string) *CopilotAnswer {
+	answer := &CopilotAnswer{RecordAnswer: true, Evidence: []CopilotEvidence{}}
+	keywords := queryKeywords(question, "allergy", "allergies", "allergic", "conflicting", "conflict", "conflicts",
+		"statement", "statements", "declaration", "declarations", "document", "documents", "explain", "summarize")
+	lines := []string{}
+	for _, conflict := range r.allergyConflicts() {
+		if len(keywords) > 0 && !hasTerm(question, recordKey(conflict.Label)) {
+			continue
+		}
+		answer.Evidence = append(answer.Evidence, CopilotEvidence{
+			Label: conflict.Label, Detail: conflict.Detail, Sources: conflict.Sources,
+		})
+		entry := []string{}
+		for _, source := range conflict.Sources {
+			entry = append(entry, fmt.Sprintf("%s (%s): “%s”", source.Title, source.Date, source.Quote))
+		}
+		lines = append(lines, fmt.Sprintf("%s — %s [%d]", conflict.Label, strings.Join(entry, "; "), len(answer.Evidence)))
+		if len(answer.Evidence) == copilotLimit {
+			break
+		}
+	}
+	answer.Answer = "I couldn’t find a matching allergy conflict in this profile’s records."
+	if len(lines) > 0 {
+		answer.Answer = "I found conflicting allergy statements:\n" + strings.Join(lines, "\n")
+	}
+	return answer
+}
+
+func readingHistoryAnswer(out *CopilotAnswer, previous bool) *CopilotAnswer {
+	out.RecordAnswer = true
+	out.Evidence = out.Evidence[:min(len(out.Evidence), copilotLimit)]
+	if len(out.Evidence) == 0 {
+		out.Answer = "I couldn’t find an earlier reading for this measurement."
+		return out
+	}
+	lines := make([]string, 0, len(out.Evidence))
+	for i := len(out.Evidence) - 1; i >= 0; i-- {
+		item := out.Evidence[i]
+		lines = append(lines, fmt.Sprintf("%s: %s [%d]", item.Label, item.Detail, i+1))
+	}
+	prefix := "Recorded readings"
+	if previous {
+		prefix = "Previous recorded reading"
+	}
+	out.Answer = prefix + ":\n" + strings.Join(lines, "\n")
+	return out
+}
+
 func (r *recordSnapshot) answerFromFacts(question string, today time.Time) *CopilotAnswer {
+	if hasAnyTerm(question, "conflict", "conflicts", "conflicting") {
+		if hasAnyTerm(question, "allergy", "allergies", "allergic") {
+			return r.answerAllergyConflicts(question)
+		}
+		for _, conflict := range r.allergyConflicts() {
+			if hasTerm(question, recordKey(conflict.Label)) {
+				return r.answerAllergyConflicts(question)
+			}
+		}
+	}
 	out := &CopilotAnswer{Answer: "Here’s what I found in your record.", Evidence: []CopilotEvidence{}}
 	add := func(label, detail, docID string) {
 		if source := r.source(docID, ""); source.DocumentID != "" {
 			out.Evidence = append(out.Evidence, CopilotEvidence{Label: label, Detail: detail, Sources: []RecordSource{source}})
 		}
 	}
-	withHistory := hasAnyTerm(question, "history", "previous", "earlier", "prior", "before", "past", "trend", "trends", "compare", "over time", "change", "changes", "changed")
+	previous := asksForPreviousReading(question)
+	withHistory := previous || hasAnyTerm(question, "history", "previous", "earlier", "prior", "before", "past", "trend", "trends", "compare", "over time", "change", "changes", "changed")
 	vitalTerms := []string{"vitals", "vital signs"}
 	genericVitals := hasAnyTerm(question, vitalTerms...) && len(queryKeywords(question, "vital", "signs", "vitals")) == 0
-	seenVitals := map[string]bool{}
+	vitalCounts := map[string]int{}
+	namedVital := false
 	for _, reading := range r.Vitals {
-		if !genericVitals && !hasAnyTerm(question, vitalQuestionTerms[reading.Code]...) {
+		named := hasAnyTerm(question, vitalQuestionTerms[reading.Code]...)
+		if !genericVitals && !named {
 			continue
 		}
-		if withHistory || !seenVitals[reading.Code] {
+		namedVital = namedVital || named
+		vitalCounts[reading.Code]++
+		count := vitalCounts[reading.Code]
+		if (previous && count == 2) || (!previous && (withHistory || count == 1)) {
 			detail := reading.displayValue()
 			if reading.MeasuredAt != nil {
 				detail += " · " + *reading.MeasuredAt
 			}
 			add(reading.Label, detail, reading.Source.DocumentID)
-			seenVitals[reading.Code] = true
 		}
 	}
 	changes := hasAnyTerm(question, "changes", "changed", "stopped", "discontinued", "conflicts", "conflict")
@@ -165,30 +270,30 @@ func (r *recordSnapshot) answerFromFacts(question string, today time.Time) *Copi
 	}
 	labTerms := []string{"lab", "labs", "test", "tests", "blood", "numbers"}
 	genericLabs := hasAnyTerm(question, labTerms...) && len(queryKeywords(question, labTerms...)) == 0
-	labMatches := map[string]bool{}
-	for _, lab := range r.Labs {
-		for _, candidate := range []string{lab.name, lab.code, valueOrEmpty(lab.TestNameOriginal)} {
-			key := recordKey(candidate)
-			if key != "" && hasTerm(question, key) {
-				labMatches[lab.code] = true
-			}
-		}
-	}
+	labMatches := r.labMatches(question)
 	latest := groupLabs(r.Labs)
 	if withHistory && len(labMatches) > 0 {
 		points := append([]LabPoint(nil), r.Labs...)
 		sort.SliceStable(points, func(i, j int) bool { return points[i].MeasuredAt > points[j].MeasuredAt })
+		labCounts := map[string]int{}
 		for _, p := range points {
-			if labMatches[p.code] {
+			if _, named := labMatches[p.code]; named {
+				labCounts[p.code]++
+				if previous && labCounts[p.code] != 2 {
+					continue
+				}
 				add(p.name, labDescription(p)+" · "+p.MeasuredAt, p.DocumentID)
 			}
 		}
 	} else {
 		for _, lab := range latest {
-			if (genericLabs && len(labMatches) == 0) || labMatches[lab.Code] {
+			if _, named := labMatches[lab.Code]; (genericLabs && len(labMatches) == 0) || named {
 				add(lab.Name, labDescription(lab.Latest)+" · "+lab.Latest.MeasuredAt, lab.Latest.DocumentID)
 			}
 		}
+	}
+	if withHistory && (len(labMatches) > 0 || namedVital) {
+		return readingHistoryAnswer(out, previous)
 	}
 
 	medTerms := []string{"medicine", "medicines", "medication", "medications", "drug", "drugs", "taking", "take", "prescribed", "prescription", "prescriptions", "dose", "doses"}

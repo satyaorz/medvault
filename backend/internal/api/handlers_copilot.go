@@ -37,15 +37,15 @@ func (s *Server) askRecords(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
 	defer cancel()
 	uid, pid := userID(r), chi.URLParam(r, "profileID")
-	lookup := func(question string) (*store.CopilotAnswer, error) {
+	lookup := func(question string, history ...string) (*store.CopilotAnswer, error) {
 		readCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		return s.Store.AskRecords(readCtx, uid, pid, question)
+		return s.Store.AskRecords(readCtx, uid, pid, question, history...)
 	}
 
 	// Verify profile ownership and prepare a record-search fallback before calling AI.
 	question := strings.TrimSpace(in.Question)
-	out, err := lookup(question)
+	out, err := lookup(question, in.History...)
 	if err != nil {
 		s.writeStoreError(w, r, err, "profile")
 		return
@@ -55,9 +55,9 @@ func (s *Server) askRecords(w http.ResponseWriter, r *http.Request) {
 		Model string `json:"model,omitempty"`
 	}{CopilotAnswer: out}
 
-	if s.Copilot != nil {
+	if s.Copilot != nil && !response.RecordAnswer {
 		var searchQuestion string
-		if !response.PrescriptionIssuers && len(in.History) > 0 {
+		if !response.PrescriptionIssuers && len(response.Evidence) == 0 && len(in.History) > 0 {
 			resolved, err := s.Copilot.RewriteCopilotQuestion(ctx, question, in.History)
 			if err == nil && resolved.Text != "" && resolved.Text != question {
 				contextual, err := lookup(resolved.Text)
@@ -66,6 +66,10 @@ func (s *Server) askRecords(w http.ResponseWriter, r *http.Request) {
 					response.CopilotAnswer = contextual
 				}
 			}
+		}
+		if response.RecordAnswer {
+			writeJSON(w, http.StatusOK, response)
+			return
 		}
 		if response.PrescriptionIssuers {
 			if len(response.Evidence) == 0 {
@@ -79,10 +83,10 @@ func (s *Server) askRecords(w http.ResponseWriter, r *http.Request) {
 			parts := []string{item.Label, item.Detail}
 			if !response.PrescriptionIssuers {
 				for _, source := range item.Sources {
-					if len(item.Sources) == 1 {
-						parts = append(parts, source.Title, source.Date)
+					parts = append(parts, "Document: "+source.Title+" · "+source.Date)
+					if source.Quote != "" {
+						parts = append(parts, "Quote: "+source.Quote)
 					}
-					parts = append(parts, source.Quote)
 				}
 			}
 			line := []rune(strings.TrimSpace(strings.Join(parts, "\n")))

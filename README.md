@@ -95,8 +95,20 @@ make up           # builds and starts all services → http://localhost:3000
 make down
 ```
 
-Inside Docker, the AI service reaches a host Ollama at `host.docker.internal`. Start Ollama
-with `OLLAMA_HOST=0.0.0.0` so containers can reach it, or set `LLM_PROVIDER=rules`.
+Inside Docker, the AI service uses `http://host.docker.internal:11434` by default. On Linux,
+if Ollama listens only on `127.0.0.1`, bind a local forwarder on the Docker gateway and restrict
+it to the MedVault network. With `socat` installed, run the following after `make up` and keep
+it running while using Ollama from MedVault.
+
+```bash
+gateway=$(docker compose exec -T ai-service getent hosts host.docker.internal | awk 'NR == 1 {print $1}')
+subnet=$(docker network inspect medvault_default --format '{{(index .IPAM.Config 0).Subnet}}')
+socat "TCP4-LISTEN:11434,bind=$gateway,reuseaddr,fork,range=$subnet" TCP4:127.0.0.1:11434
+```
+
+Set `OLLAMA_URL` if the AI service uses a different endpoint. SeaweedFS uses 64 MiB volumes
+with up to 16 volumes by default. Adjust `SEAWEED_VOLUME_SIZE_MB` and `SEAWEED_MAX_VOLUMES`
+to fit the host's available storage.
 
 ### Local Record Copilot chat
 
@@ -107,10 +119,11 @@ ollama pull qwen2.5:1.5b && make up
 ```
 
 Open **Record copilot** for a profile and ask about its records. Try “What was my latest
-hemoglobin?” followed by “Show me the earlier ones.” The conversation stays in the current
+hemoglobin?” followed by “What was the reading before that?” The conversation stays in the current
 page. Open **Sources** under an answer to see the evidence cards and original documents.
 When a question is unclear or has no matching evidence, the chat can ask for more detail.
 Ask “Which facilities issued my prescriptions?” to see the facility names recorded on prescriptions.
+Earlier readings, dated trends, and allergy conflicts use values and dates directly from the record.
 
 Use `COPILOT_MODEL` to select a different installed local chat model. `OLLAMA_URL` selects the
 Ollama endpoint the AI service can reach. Copilot uses this model independently of
@@ -132,6 +145,8 @@ Docker includes English, Hindi, and Telugu Tesseract language packs. For native 
 install the desired packs and set `TESSERACT_LANGUAGES=eng+hin+tel` before running `make ai`.
 List installed packs with `tesseract --list-langs`. For a document set mostly in one language,
 put that language first, for example `tel+eng`.
+Supported Hindi and Telugu clinical labels cover selected medications, diagnoses, allergies,
+and follow-up dates. Extracted clinical details in these scripts retain the original text for review.
 
 For handwritten prescriptions, pull an Ollama vision model and set `OCR_HANDWRITING_MODEL`
 when starting the AI service. For Docker, pass the same variable to `make up` and use the host
@@ -142,11 +157,19 @@ ollama pull qwen3-vl:2b
 OCR_HANDWRITING_MODEL=qwen3-vl:2b make ai
 ```
 
+The handwriting verification also used `qwen3.5:9b`. If it is installed locally, set
+`OCR_HANDWRITING_MODEL=qwen3.5:9b` to use it for transcription.
+
 Select **Use handwriting OCR** when uploading, or enable it in an existing document’s details,
-save, and select **Reprocess**. Handwriting OCR supports images and PDFs up to three pages.
+save, and select **Reprocess**. Standard OCR accepts PDFs up to 30 pages by default (`MAX_PDF_PAGES`).
+Handwriting OCR accepts images and PDFs up to three pages. Split larger PDFs before uploading.
+When handwriting OCR returns an unreadable or incomplete result, the document shows a processing
+error and the original stays available.
 Check the extracted readings and medicines against the original in **Review** before accepting
 them. The vision model receives page images through the configured Ollama endpoint.
-The resulting text goes through your configured extraction provider.
+MedVault parses handwriting transcripts with the rules engine. It keeps each medicine tied to its
+original OCR excerpt and preserves compound units such as `mg/kg/day`. A strength with an unclear
+unit stays blank for review.
 
 ## Demo
 

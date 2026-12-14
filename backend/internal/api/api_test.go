@@ -139,10 +139,13 @@ func (f *fakeAI) OCR(_ context.Context, _, _, mode string, _ []byte) (*aiclient.
 func (f *fakeAI) Classify(context.Context, string) (*aiclient.ClassifyResult, error) {
 	return &aiclient.ClassifyResult{DocType: "lab_report", Confidence: 0.93, Method: "rules"}, nil
 }
-func (f *fakeAI) Extract(_ context.Context, text, _ string, _ float64) (*aiclient.ExtractResult, error) {
+func (f *fakeAI) Extract(_ context.Context, text, _, mode string, _ float64) (*aiclient.ExtractResult, error) {
 	f.extractCalls++
 	s := func(v string) *string { return &v }
 	if text == handwritingText {
+		if mode != "handwriting" {
+			return nil, fmt.Errorf("expected handwriting extraction, got %q", mode)
+		}
 		return &aiclient.ExtractResult{
 			DocType: "prescription", Provider: "rules",
 			Document: aiclient.DocumentMeta{Date: s("2026-01-12"), Facility: s("Unverified facility")},

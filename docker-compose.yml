@@ -29,13 +29,18 @@ services:
   s3:
     # S3-compatible object storage for original documents (MinIO no longer ships public images)
     image: chrislusf/seaweedfs:latest
-    command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.volumeSizeLimitMB=1024 -volume.max=0
+    command: server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json -master.volumeSizeLimitMB=${SEAWEED_VOLUME_SIZE_MB:-64} -volume.max=${SEAWEED_MAX_VOLUMES:-16}
     ports: ["8333:8333"]
     volumes:
       - s3data:/data
       - ./deploy/seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz || exit 1"]
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1:8333/healthz &&
+          wget -q -O - http://127.0.0.1:9333/dir/status |
+          grep -Eq '"Free":[[:space:]]*[1-9]|"writables":[[:space:]]*\[[[:space:]]*[0-9][^}]*"collection":[[:space:]]*"[^"]+"'
       interval: 3s
       retries: 30
 
@@ -44,6 +49,7 @@ services:
     build: ./ai-service
     environment:
       TESSERACT_LANGUAGES: ${TESSERACT_LANGUAGES:-eng+hin+tel}
+      MAX_PDF_PAGES: ${MAX_PDF_PAGES:-30}
       OCR_HANDWRITING_MODEL: ${OCR_HANDWRITING_MODEL:-}
       LLM_PROVIDER: ${LLM_PROVIDER:-auto}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}

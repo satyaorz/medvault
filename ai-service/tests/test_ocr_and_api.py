@@ -1,5 +1,7 @@
 import io
+import json
 
+import httpx
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
@@ -137,11 +139,45 @@ def test_extract_rejects_invalid_doc_type():
     assert client.post("/extract", json={"text": "x", "doc_type": "xray"}).status_code == 422
 
 
+def test_handwritten_prescription_keeps_literal_strengths_and_separate_rows(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    text = (
+        "Rx\n1 Tab Paracetamol 500mg\n1 tablet every 8 hours\n"
+        "② Oral nifedipine .3 mg / kg / day in divided doses\n"
+        "3 IM Diclofenac 75mg\n4 Tab Metformin 500mg\nVitamin C 1000mg (Calgorit)\n"
+        "4 tabs stat, 4 tabs after 8 hours\n"
+        "Furosemide 2mg 1kg | dose IV\nSyp. Amoxicillin 250mg/5ml\n"
+        "Tab Amlodipine 5 OD\nAllergy to amlodipine 5mg"
+    )
+    response = client.post("/extract", json={"text": text, "doc_type": "prescription", "ocr_mode": "handwriting"})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["provider"] == "rules"
+    meds = {item["data"]["generic_name"]: item for item in result["items"] if item["kind"] == "medication"}
+    assert {name: (item["data"]["dose_value"], item["data"]["dose_unit"]) for name, item in meds.items()} == {
+        "Paracetamol": (500, "mg"), "Nifedipine": (0.3, "mg/kg/day"), "Diclofenac": (75, "mg"),
+        "Vitamin C": (1000, "mg"), "Furosemide": (None, None),
+        "Amoxicillin": (250, "mg/5ml"), "Amlodipine": (None, None), "Metformin": (500, "mg"),
+    }
+    assert meds["Paracetamol"]["data"]["instructions"] == "1 tablet every 8 hours"
+    assert "1kg" in meds["Furosemide"]["data"]["instructions"]
+    assert all(item["grounded"] and item["confidence"] < 0.85 for item in meds.values())
+
+
+def test_handwritten_abbreviation_is_kept_for_review():
+    response = client.post("/extract", json={"text": "② PCM 500mg", "doc_type": "prescription", "ocr_mode": "handwriting"})
+    assert response.status_code == 200
+    item, = response.json()["items"]
+    assert item["source_text"] == "② PCM 500mg"
+    assert item["data"]["name_original"] == "PCM"
+    assert item["data"]["generic_name"] == "Paracetamol"
+    assert item["data"]["brand_name"] is None
+    assert item["data"]["dose_value"] == 500
+    assert any("Confirm that 'PCM'" in issue for issue in item["issues"])
+
+
 def test_handwriting_uses_vision_even_when_pdf_has_a_text_layer(monkeypatch):
     import base64
-    import json
-
-    import httpx
 
     monkeypatch.setenv("OCR_HANDWRITING_MODEL", "local-test-model")
 
@@ -171,6 +207,66 @@ def test_handwriting_unconfigured_returns_service_unavailable(monkeypatch):
         files={"file": ("r.png", _image_png(["Rx"]), "image/png")},
     )
     assert response.status_code == 503
+
+
+@pytest.mark.parametrize("mode,limit", [("standard", 30), ("handwriting", 3)])
+def test_pdf_reports_page_limit_before_processing(mode, limit, monkeypatch):
+    monkeypatch.setenv("MAX_PDF_PAGES", "30")
+    monkeypatch.setenv("OCR_HANDWRITING_MODEL", "local-test-model")
+    with pymupdf.open() as doc:
+        for _ in range(limit + 1):
+            doc.new_page()
+        pdf = doc.tobytes()
+    response = client.post("/ocr", data={"mode": mode}, files={"file": ("r.pdf", pdf, "application/pdf")})
+    assert response.status_code == 413
+    assert response.json()["detail"] == {"code": "pdf_page_limit", "pages": limit + 1, "limit": limit, "mode": mode}
+
+
+@pytest.mark.parametrize("text,reason,status", [
+    ("Rx\nBP 120/80", "stop", 200),
+    ("[illegible] …", "stop", 422),
+    ("Rx\nBP 120/80", "length", 422),
+])
+def test_qwen_handwriting_requires_a_readable_complete_response(text, reason, status, monkeypatch):
+    monkeypatch.setenv("OCR_HANDWRITING_MODEL", "qwen3-vl:2b")
+
+    def pretend_ollama(request):
+        body = json.loads(request.content)
+        assert request.url.path == "/api/generate"
+        assert body["raw"] and body["images"]
+        assert "[img-0]" in body["prompt"] and body["prompt"].endswith("</think>\n\n")
+        return httpx.Response(200, json={"response": text, "done_reason": reason})
+
+    original_client = httpx.Client
+    monkeypatch.setattr("app.ocr.httpx.Client", lambda **options: original_client(
+        transport=httpx.MockTransport(pretend_ollama), **options
+    ))
+    response = client.post("/ocr", data={"mode": "handwriting"}, files={"file": ("r.png", _image_png(["Rx"]), "image/png")})
+    assert response.status_code == status
+    if status == 422:
+        assert response.json()["detail"]["code"] == "unreadable_handwriting"
+    else:
+        assert response.json()["text"] == text
+
+
+@pytest.mark.parametrize("text,medication", [
+    ("छुट्टी का सारांश\nनिदान: दमा\nएलर्जी: पेनिसिलिन\nगोली एम्लोडिपिन ५ मिलीग्राम\nदोबारा जाँच: १२/०४/२०२६", "एम्लोडिपिन"),
+    ("డిశ్చార్జ్ సారాంశం\nనిర్ధారణ: ఆస్తమా\nఅలెర్జీ: పెనిసిలిన్\nమాత్ర అమ్లోడిపిన్ ౫ మిల్లీగ్రాములు\nతదుపరి సందర్శన: ౧౨/౦౪/౨౦౨౬", "అమ్లోడిపిన్"),
+])
+def test_multilingual_discharge_items_are_grounded_and_require_review(text, medication):
+    response = client.post("/extract", json={"text": text, "doc_type": "unknown"})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["doc_type"] == "discharge_summary"
+    items = {item["kind"]: item for item in result["items"]}
+    assert set(items) == {"allergy", "diagnosis", "encounter", "medication"}
+    assert items["allergy"]["data"]["substance"] == "Penicillin"
+    assert items["diagnosis"]["data"]["name"] == "Asthma"
+    med = items["medication"]["data"]
+    assert medication in med["name_original"]
+    assert (med["generic_name"], med["dose_value"], med["dose_unit"]) == ("Amlodipine", 5, "mg")
+    assert all(item["grounded"] and item["source_text"] in text for item in items.values())
+    assert all(any("Confirm this clinical detail" in issue for issue in item["issues"]) for item in items.values())
 
 
 def test_multilingual_vital_readings_keep_the_original_quotes():

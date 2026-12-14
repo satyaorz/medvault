@@ -297,7 +297,12 @@ func (s *Store) SetStage(ctx context.Context, docID, stage string) error {
 
 func (s *Store) StartStep(ctx context.Context, docID, stage string) (int64, error) {
 	var id int64
-	err := s.pool.QueryRow(ctx, `INSERT INTO processing_steps (document_id, stage, status) VALUES ($1, $2, 'running') RETURNING id`,
+	err := s.pool.QueryRow(ctx, `WITH interrupted AS (
+			UPDATE processing_steps SET status = 'failed', finished_at = now(),
+				message = 'Processing was interrupted before this step finished.'
+			WHERE document_id = $1 AND status = 'running' AND $2 = 'ocr'
+		)
+		INSERT INTO processing_steps (document_id, stage, status) VALUES ($1, $2, 'running') RETURNING id`,
 		docID, stage).Scan(&id)
 	return id, err
 }

@@ -97,6 +97,23 @@ type Error struct {
 	Body   string
 }
 
+type ErrorDetail struct {
+	Code  string `json:"code"`
+	Limit int    `json:"limit"`
+	Pages int    `json:"pages"`
+	Mode  string `json:"mode"`
+}
+
+func (e *Error) Detail() ErrorDetail {
+	var body struct {
+		Detail ErrorDetail `json:"detail"`
+	}
+	if json.Unmarshal([]byte(e.Body), &body) != nil {
+		return ErrorDetail{}
+	}
+	return body.Detail
+}
+
 func (e *Error) Error() string {
 	return fmt.Sprintf("ai service returned %d: %s", e.Status, e.Body)
 }
@@ -142,12 +159,12 @@ func (c *Client) Classify(ctx context.Context, text string) (*ClassifyResult, er
 	return &out, c.postJSON(ctx, "/classify", map[string]any{"text": text}, &out)
 }
 
-func (c *Client) Extract(ctx context.Context, text, docType string, ocrConfidence float64) (*ExtractResult, error) {
+func (c *Client) Extract(ctx context.Context, text, docType, ocrMode string, ocrConfidence float64) (*ExtractResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	var out ExtractResult
 	return &out, c.postJSON(ctx, "/extract",
-		map[string]any{"text": text, "doc_type": docType, "ocr_confidence": ocrConfidence}, &out)
+		map[string]any{"text": text, "doc_type": docType, "ocr_mode": ocrMode, "ocr_confidence": ocrConfidence}, &out)
 }
 
 func (c *Client) Health(ctx context.Context) error {

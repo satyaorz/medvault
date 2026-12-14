@@ -192,6 +192,7 @@ class ExtractRequest(BaseModel):
     text: str = Field(max_length=500_000)
     doc_type: DocType | Literal["unknown"] = "other"
     ocr_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    ocr_mode: Literal["standard", "handwriting"] = "standard"
 
 
 class ExtractResponse(BaseModel):

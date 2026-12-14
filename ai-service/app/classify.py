@@ -10,6 +10,7 @@ import math
 import re
 from dataclasses import dataclass
 
+from app.normalize.clinical_language import REGIONAL_SCRIPT, clinical_line, has_regional_discharge_summary
 from app.normalize.labs import catalog
 
 # (pattern, weight) per class. Weights are additive evidence; counts are capped.
@@ -75,11 +76,14 @@ def _lab_name_hits(text: str) -> int:
 
 
 def classify_rules(text: str) -> Classification:
+    rules_text = "\n".join(map(clinical_line, text.splitlines())) if REGIONAL_SCRIPT.search(text) else text
     evidence = {doc_type: 0.0 for doc_type in DOC_TYPES}
     for doc_type, signals in _SIGNALS.items():
         for pattern, weight, cap in signals:
-            count = min(len(pattern.findall(text)), cap)
+            count = min(len(pattern.findall(rules_text)), cap)
             evidence[doc_type] += weight * count
+    if evidence["discharge_summary"] < 4 and has_regional_discharge_summary(text, rules_text):
+        evidence["discharge_summary"] += 4.0
     evidence["lab_report"] += 0.8 * min(_lab_name_hits(text), 12)
     # A discharge summary also contains drugs and labs; give its explicit markers priority.
     if evidence["discharge_summary"] >= 4.0:

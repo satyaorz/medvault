@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -98,8 +99,12 @@ func (s *Server) uploadDocument(w http.ResponseWriter, r *http.Request) {
 
 	id := uuid.NewString()
 	key := fmt.Sprintf("profiles/%s/%s%s", pid, id, ext)
-	if err := s.Files.Put(r.Context(), key, contentType, data); err != nil {
-		s.writeStoreError(w, r, err, "document")
+	putCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	err = s.Files.Put(putCtx, key, contentType, data)
+	cancel()
+	if err != nil {
+		s.Log.Error("document storage write failed", "error", err, "request_id", requestID(r))
+		writeError(w, http.StatusServiceUnavailable, "storage_unavailable", "Document storage is temporarily unable to save uploads. Please try again.")
 		return
 	}
 	doc, err := s.Store.CreateDocument(r.Context(), store.NewDocument{

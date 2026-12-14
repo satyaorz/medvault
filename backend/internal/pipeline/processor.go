@@ -25,7 +25,7 @@ import (
 type AI interface {
 	OCR(ctx context.Context, filename, contentType, mode string, data []byte) (*aiclient.OCRResult, error)
 	Classify(ctx context.Context, text string) (*aiclient.ClassifyResult, error)
-	Extract(ctx context.Context, text, docType string, ocrConfidence float64) (*aiclient.ExtractResult, error)
+	Extract(ctx context.Context, text, docType, ocrMode string, ocrConfidence float64) (*aiclient.ExtractResult, error)
 }
 
 type Files interface {
@@ -41,6 +41,7 @@ type Processor struct {
 
 // ErrPermanent wraps failures that retrying cannot fix (corrupt file, etc.).
 var ErrPermanent = errors.New("permanent failure")
+var errNoHandwritingFacts = errors.New("handwriting produced no reviewable record items")
 
 var validDocTypes = map[string]bool{"prescription": true, "lab_report": true, "discharge_summary": true, "other": true}
 
@@ -80,6 +81,9 @@ func (p *Processor) Process(ctx context.Context, docID string) error {
 		return err
 	}
 	if strings.TrimSpace(ocr.Text) == "" {
+		if doc.OCRMode == "handwriting" || ocr.Method == "handwriting" {
+			return errors.Join(ErrPermanent, errNoHandwritingFacts)
+		}
 		for _, stage := range []string{"classifying", "extracting", "validating"} {
 			p.skip(ctx, docID, stage, "no text could be read from this document")
 		}
@@ -112,10 +116,15 @@ func (p *Processor) Process(ctx context.Context, docID string) error {
 	}
 
 	// 3. Extraction
+	handwriting := doc.OCRMode == "handwriting" || ocr.Method == "handwriting"
+	mode := "standard"
+	if handwriting {
+		mode = "handwriting"
+	}
 	var ext *aiclient.ExtractResult
 	err = p.step(ctx, docID, "extracting", func() (string, error) {
 		var err error
-		if ext, err = p.AI.Extract(ctx, ocr.Text, docType, ocr.MeanConfidence); err != nil {
+		if ext, err = p.AI.Extract(ctx, ocr.Text, docType, mode, ocr.MeanConfidence); err != nil {
 			return "", permanentIf(err)
 		}
 		model := ext.Provider
@@ -130,7 +139,10 @@ func (p *Processor) Process(ctx context.Context, docID string) error {
 
 	// 4. Validation + persistence
 	return p.step(ctx, docID, "validating", func() (string, error) {
-		result, accepted, rejected := p.validate(ext, doc.OCRMode == "handwriting" || ocr.Method == "handwriting")
+		result, accepted, rejected := p.validate(ext, handwriting)
+		if handwriting && len(result.Items) == 0 {
+			return "", errors.Join(ErrPermanent, errNoHandwritingFacts)
+		}
 		status, err := p.Store.SaveExtraction(ctx, docID, doc.ProfileID, result)
 		if err != nil {
 			return "", err
@@ -252,6 +264,22 @@ func isNetworkError(err error) bool {
 
 func userFacingError(err error) string {
 	var aiErr *aiclient.Error
+	if errors.Is(err, errNoHandwritingFacts) {
+		return "No record items could be read reliably from the handwriting. Inspect the original and OCR text, or upload a clearer image."
+	}
+	if errors.As(err, &aiErr) {
+		detail := aiErr.Detail()
+		if aiErr.Status == 413 && detail.Code == "pdf_page_limit" && detail.Limit > 0 && detail.Pages > detail.Limit {
+			mode := "Standard"
+			if detail.Mode == "handwriting" {
+				mode = "Handwriting"
+			}
+			return fmt.Sprintf("This PDF has %d pages. %s OCR accepts up to %d pages per PDF. Split the file and upload each part.", detail.Pages, mode, detail.Limit)
+		}
+		if aiErr.Status == 422 && detail.Code == "unreadable_handwriting" {
+			return "The handwriting model could not finish a readable transcription. Try a clearer, tightly cropped image."
+		}
+	}
 	switch {
 	case errors.As(err, &aiErr) && aiErr.Status == 415:
 		return "This file type is not supported."

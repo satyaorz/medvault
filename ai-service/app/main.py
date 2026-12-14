@@ -15,7 +15,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from app.copilot import router as copilot_router
 from app.config import get_settings
 from app.extract.pipeline import classify, extract, llm_status
-from app.ocr import HandwritingPageLimit, OCRUnavailable, UnreadableFile, UnsupportedFileType, run_ocr
+from app.ocr import PDFPageLimit, OCRUnavailable, UnreadableFile, UnreadableHandwriting, UnsupportedFileType, run_ocr
 from app.schemas import (
     ClassifyRequest,
     ClassifyResponse,
@@ -61,8 +61,15 @@ def ocr(file: UploadFile = File(...), mode: Literal["standard", "handwriting"] =
         raise HTTPException(status_code=415, detail=str(exc)) from exc
     except UnreadableFile as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except HandwritingPageLimit as exc:
-        raise HTTPException(status_code=413, detail="Handwriting OCR accepts PDFs with up to three pages.") from exc
+    except PDFPageLimit as exc:
+        raise HTTPException(status_code=413, detail={
+            "code": "pdf_page_limit",
+            "pages": exc.actual,
+            "limit": exc.limit,
+            "mode": "handwriting" if exc.handwriting else "standard",
+        }) from exc
+    except UnreadableHandwriting as exc:
+        raise HTTPException(status_code=422, detail={"code": "unreadable_handwriting"}) from exc
     except OCRUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return OCRResponse(
@@ -84,4 +91,4 @@ def classify_endpoint(body: ClassifyRequest) -> ClassifyResponse:
 @app.post("/extract", response_model=ExtractResponse)
 def extract_endpoint(body: ExtractRequest) -> ExtractResponse:
     doc_type = body.doc_type if body.doc_type != "unknown" else classify(body.text).doc_type
-    return extract(body.text, doc_type, ocr_confidence=body.ocr_confidence)
+    return extract(body.text, doc_type, ocr_confidence=body.ocr_confidence, handwriting=body.ocr_mode == "handwriting")

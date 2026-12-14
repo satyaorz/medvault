@@ -21,6 +21,7 @@ from app.extract.anthropic_provider import AnthropicProvider
 from app.extract.ollama import OllamaProvider
 from app.extract.rules import _NO_ALLERGY as NO_ALLERGY
 from app.extract.vitals import extract_vitals
+from app.normalize.clinical_language import REGIONAL_SCRIPT
 from app.extract.rules import extract_rules
 from app.normalize.dates import parse_date, resolve_relative
 from app.normalize.grounding import GroundingIndex
@@ -153,11 +154,12 @@ def _lab_candidates(raw: RawExtraction, base_default: float) -> list[_Candidate]
     return out
 
 
-def _med_candidates(raw: RawExtraction, base_default: float) -> list[_Candidate]:
+def _med_candidates(raw: RawExtraction, base_default: float, *, handwriting: bool) -> list[_Candidate]:
     out = []
     for med in raw.medications:
         norm = normalize_medication(med.name_as_written, med.strength_as_written, med.form_as_written,
-                                    med.schedule_as_written, med.duration_as_written, med.instructions)
+                                    med.schedule_as_written, med.duration_as_written, med.instructions,
+                                    infer_strength=not handwriting)
         if norm is None:
             continue
         key = f"med|{norm.data['canonical_key']}|{norm.data['dose_value']}:{norm.data['frequency_code']}"
@@ -208,8 +210,9 @@ def _other_candidates(raw: RawExtraction, base_default: float, anchor_date: str 
     return out
 
 
-def _candidates(raw: RawExtraction, base_default: float, anchor_date: str | None) -> list[_Candidate]:
-    return _lab_candidates(raw, base_default) + _med_candidates(raw, base_default) + \
+def _candidates(raw: RawExtraction, base_default: float, anchor_date: str | None, *,
+                handwriting: bool = False) -> list[_Candidate]:
+    return _lab_candidates(raw, base_default) + _med_candidates(raw, base_default, handwriting=handwriting) + \
         _other_candidates(raw, base_default, anchor_date)
 
 
@@ -257,11 +260,12 @@ def _within_budget(provider, rules_raw: RawExtraction) -> bool:
     return True
 
 
-def extract(text: str, doc_type: str, ocr_confidence: float = 1.0, provider_name: str | None = None) -> ExtractResponse:
+def extract(text: str, doc_type: str, ocr_confidence: float = 1.0, provider_name: str | None = None, *,
+            handwriting: bool = False) -> ExtractResponse:
     """Run the full extraction pipeline for one document's OCR text."""
     doc_type = doc_type if doc_type in _FOCUS_KINDS else "other"
-    rules_raw = extract_rules(text, doc_type)
-    provider = select_provider(requested=provider_name)
+    rules_raw = extract_rules(text, doc_type, handwriting=handwriting)
+    provider = None if handwriting else select_provider(requested=provider_name)
 
     used_provider, model, raw = "rules", None, rules_raw
     if provider is not None and not _within_budget(provider, rules_raw):
@@ -276,7 +280,7 @@ def extract(text: str, doc_type: str, ocr_confidence: float = 1.0, provider_name
 
     document = _document_meta(raw, rules_raw if raw is not rules_raw else None)
     llm_mode = used_provider != "rules"
-    candidates = _candidates(raw, LLM_BASE_CONFIDENCE if llm_mode else 0.85, document.date)
+    candidates = _candidates(raw, LLM_BASE_CONFIDENCE if llm_mode else 0.85, document.date, handwriting=handwriting)
 
     # Ensemble with the rules pass: agreement raises confidence, disagreement on the same
     # fact (e.g. a different value for the same test) sends it to human review, and facts
@@ -312,6 +316,9 @@ def extract(text: str, doc_type: str, ocr_confidence: float = 1.0, provider_name
             continue
         seen.add(cand.key)
         issues = list(cand.issues)
+        if (cand.kind in {"medication", "diagnosis", "allergy", "encounter"}
+                and REGIONAL_SCRIPT.search(cand.source_text or "")):
+            issues.append("Confirm this clinical detail against the original Hindi or Telugu text")
         confidence = cand.base
         if llm_mode and cand.key in agreed:
             confidence = AGREEMENT_CONFIDENCE

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from app.normalize.clinical_language import medication_line
 from app.normalize.frequency import parse_dosing
 from app.normalize.text import clean, norm_key, ocr_shape, title_case
 
@@ -37,8 +38,16 @@ _STRENGTH = re.compile(
     r"(?<![A-Za-z])(\d+(?:\.\d+)?)\s*(mg|mcg|µg|ug|g|gm|ml|iu|units?|%|k)?\b(?:\s*/\s*(\d+(?:\.\d+)?)\s*(mg|ml|mcg))?",
     re.I,
 )
+EXPLICIT_STRENGTH = re.compile(
+    r"(?<![\w./])(?P<value>\d+(?:\.\d+)?|\.\d+)\s*"
+    r"(?P<unit>mg|mcg|µg|ug|gm?|ml|iu|units?|%)"
+    r"(?P<denominator>\s*/\s*(?:kg(?:\s*/\s*(?:dose|day|hour|hr|h|min))?|(?:\d+(?:\.\d+)?\s*)?ml))?"
+    r"(?!\w|\.\d|\s*/)",
+    re.I,
+)
 # Trailing descriptors that don't change the molecule.
 _SUFFIXES = {"sr", "xr", "er", "cr", "mr", "od", "xl", "la", "forte", "plus", "ds", "dt", "md", "tab", "tablet", "cap"}
+_ABBREVIATIONS = {"pcm": "paracetamol"}
 
 
 @dataclass(frozen=True)
@@ -74,11 +83,14 @@ def _index() -> dict[str, Medicine]:
 def lookup_medicine(name: str) -> tuple[Medicine | None, str, str]:
     """Find a medicine by brand or generic name.
 
-    Returns (medicine, how, matched_text) with how ∈ {"exact", "fuzzy", "none"}.
+    Returns (medicine, how, matched_text) with how ∈ {"exact", "abbreviation", "fuzzy", "none"}.
     Longest token prefix wins, so "Pan D" is not mistaken for "Pan".
     """
     index = _index()
-    tokens = norm_key(name).split()
+    key = norm_key(name)
+    if key in _ABBREVIATIONS:
+        return index[_ABBREVIATIONS[key]], "abbreviation", key
+    tokens = key.split()
     # drop trailing numbers and descriptors for matching
     while tokens and (tokens[-1].replace(".", "").isdigit() or tokens[-1] in _SUFFIXES):
         tokens.pop()
@@ -116,6 +128,11 @@ def parse_strength(text: str | None, form: str | None) -> tuple[float | None, st
     """'625', '40 mg', '5ml', '500mg/5ml', '60K' → (value, unit)."""
     if not text:
         return None, None
+    explicit = EXPLICIT_STRENGTH.fullmatch(text.strip())
+    if explicit:
+        unit = explicit["unit"].lower()
+        unit = {"gm": "g", "µg": "mcg", "ug": "mcg", "iu": "IU", "unit": "units"}.get(unit, unit)
+        return float(explicit["value"]), unit + re.sub(r"\s+", "", explicit["denominator"] or "").lower()
     match = _STRENGTH.search(text)
     if not match:
         return None, None
@@ -143,6 +160,8 @@ def normalize_medication(
     schedule_raw: str | None = None,
     duration_raw: str | None = None,
     instructions: str | None = None,
+    *,
+    infer_strength: bool = True,
 ) -> MedicationNormalization | None:
     name_original = clean(name_raw)
     if not name_original:
@@ -150,7 +169,7 @@ def normalize_medication(
     issues: list[str] = []
     ceiling = 1.0
 
-    form, name_rest = split_form(name_original)
+    form, name_rest = split_form(medication_line(name_original))
     if form_raw:
         form_from_field, _ = split_form(form_raw + " x")
         form = form_from_field or FORM_PREFIXES.get(norm_key(form_raw)) or form
@@ -159,7 +178,7 @@ def normalize_medication(
 
     # Strength: explicit field first, otherwise digits left in the name ("Pan 40").
     dose_value, dose_unit = parse_strength(strength_raw, form)
-    if dose_value is None:
+    if dose_value is None and infer_strength:
         dose_value, dose_unit = parse_strength(_strength_part(name_rest), form)
 
     if medicine is None:
@@ -175,6 +194,9 @@ def normalize_medication(
         if how == "fuzzy":
             issues.append(f"medicine name '{name_rest}' matched approximately to {medicine.brand or medicine.generic_name}")
             ceiling = min(ceiling, 0.8)
+        if how == "abbreviation":
+            issues.append(f"Confirm that '{name_rest}' refers to {medicine.generic_name} in this prescription")
+            ceiling = min(ceiling, 0.75)
 
     dosing = parse_dosing(schedule_raw, duration_raw, instructions)
     issues.extend(dosing.issues)

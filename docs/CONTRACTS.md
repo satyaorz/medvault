@@ -125,7 +125,8 @@ An omitted measurement date uses the document date when available.
 The optional `mode` field defaults to `standard`. Standard mode uses the PDF’s embedded text
 when available and runs Tesseract with the configured languages on scanned pages and images.
 `handwriting` sends raster pages to the configured Ollama vision model and requires manual
-review of every extracted item. PDFs in handwriting mode can contain up to three pages.
+review of every extracted item. `MAX_PDF_PAGES` defaults to 30. Handwriting mode applies
+the lower of that limit and three pages.
 ```json
 {
   "text": "full text, pages joined with \n\n",
@@ -137,6 +138,9 @@ review of every extracted item. PDFs in handwriting mode can contain up to three
 ```
 Errors include `413` for input limits, `415` for unsupported file types, `422` for unreadable
 files or invalid modes, and `503` when OCR configuration or the handwriting model is unavailable.
+Oversized PDFs return `413` with `detail: { code: "pdf_page_limit", pages, limit, mode }` before
+any page is processed. Empty, illegible, or truncated handwriting returns `422` with
+`detail: { code: "unreadable_handwriting" }`.
 
 ### `POST /classify` — JSON `{ "text": "..." }`
 Rule-based keyword scoring first; if the top-two margin is small and an LLM is available,
@@ -146,6 +150,8 @@ ask the LLM. Response:
 ```
 
 ### `POST /extract` — JSON `{ "text": "...", "doc_type": "lab_report" }`
+The optional `ocr_mode` field defaults to `standard`. In `handwriting` mode, the rules engine
+preserves compound units and leaves strengths with unclear units empty for manual review.
 Pipeline inside: LLM (or rules) → Pydantic schema validation → normalization (lab names,
 units, medicine brands→generics, frequency shorthand) → grounding check (does
 `source_text` really occur in the OCR text, fuzzy) → confidence scoring.

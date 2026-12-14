@@ -218,6 +218,22 @@ func TestRecordTools(t *testing.T) {
 		!strings.Contains(answer.Evidence[1].Detail, "14.2 g/dL") || !strings.Contains(answer.Evidence[1].Detail, "2026-02-15") {
 		t.Fatalf("expected each comparison reading to carry its own date: %+v", answer)
 	}
+	r := owner.do("POST", path+"/copilot", map[string]any{
+		"question": "What was the reading before that?",
+		"history":  []string{"What is my latest HGB?"},
+	})
+	expect(t, r, http.StatusOK)
+	r.json(t, &answer)
+	if len(answer.Evidence) != 1 || answer.Evidence[0].Sources[0].DocumentID != lab1 ||
+		!strings.Contains(answer.Answer, "14.2 g/dL (normal) · 2026-02-15 [1]") || strings.Contains(answer.Answer, "2026-03-15") {
+		t.Fatalf("expected previous HGB from conversation history: %+v", answer)
+	}
+	answer = ask("Are there any conflicting allergy statements?")
+	if len(answer.Evidence) != 1 || len(answer.Evidence[0].Sources) != 2 ||
+		!strings.Contains(answer.Answer, "(2026-01-10): “Drug allergies: Penicillin”") ||
+		!strings.Contains(answer.Answer, "(2026-02-10): “No known allergies”") {
+		t.Fatalf("expected each allergy statement to carry the date of its source: %+v", answer)
+	}
 	answer = ask("What does the record say about Northbridge Clinic?")
 	if len(answer.Evidence) != 1 || answer.Evidence[0].Sources[0].Quote != "Facility: Northbridge Clinic" ||
 		answer.Evidence[0].Sources[0].DocumentID != second {

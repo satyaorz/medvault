@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import re
 
+from app.normalize.clinical_language import REGIONAL_SCRIPT, clinical_line, medication_line, regional_digits
 from app.normalize.dates import find_dates
 from app.normalize.frequency import _CODES, _DURATION, _SCHEDULE
 from app.normalize.labs import catalog
-from app.normalize.medications import lookup_medicine, split_form
-from app.normalize.text import QUALITATIVE_RESULTS, clean
+from app.normalize.medications import EXPLICIT_STRENGTH, lookup_medicine, split_form
+from app.normalize.text import QUALITATIVE_RESULTS, clean, norm_key
 from app.schemas import (
     RawAllergy,
     RawDiagnosis,
@@ -207,6 +208,15 @@ def extract_labs(text: str) -> list[RawLab]:
 # -------------------------------------------------------------------- medications
 
 _BULLET = re.compile(r"^\s*(?:\d{1,2}\s*[.)]|[-•*●▪]|\(\w\))\s*")
+_MEDICATION_STRENGTH = re.compile(r"\s+\d+(?:\.\d+)?\s*(?:mg|mcg|µg|g|ml|iu|units?)\s*$", re.I)
+_HANDWRITTEN_LIST_NUMBER = re.compile(r"^(?:\d{1,2}\s+|[①-⑳]\s*)")
+_MEDICATION_ROUTE = re.compile(r"^(?:oral|iv|im)\.?\s+", re.I)
+_MEDICATION_FORM_SUFFIX = re.compile(r"\s*\((tab(?:let)?|cap(?:sule)?)\)\s*$", re.I)
+_UNCLEAR_WEIGHT_UNIT = re.compile(r"^\s*(?:[1lI|]\s*)?kg\b", re.I)
+_DOSE_CONTINUATION = re.compile(
+    r"^\d+(?:\.\d+)?\s+(?:tab(?:let)?s?|cap(?:sule)?s?|ml)\b"
+    r"[\s.,;]*(?:$|(?:every|stat|daily|once|twice|at|after|before|for|x)\b)", re.I,
+)
 
 
 def _dosing_start(text: str) -> int | None:
@@ -229,24 +239,24 @@ def parse_med_line(line: str, next_line: str | None = None) -> tuple[RawMedicati
     search_from = first_word.end() if first_word else 0
     offset = _dosing_start(rest[search_from:])
     consumed = False
-    if offset is None and next_line is not None and split_form(next_line.strip())[0] is None:
-        # dosing on a continuation line: "Tab Telma 40\n   1-0-0 x 30 days"
-        if _dosing_start(next_line) is not None and not _BULLET.match(next_line):
-            name_part, dosing_part, consumed = rest, next_line.strip(), True
-        else:
-            return None, False
-    elif offset is None:
-        return None, False
-    else:
+    if offset is not None:
         name_part = rest[: search_from + offset]
         dosing_part = rest[search_from + offset:]
+    elif (next_line is not None and split_form(next_line.strip())[0] is None
+          and _dosing_start(next_line) is not None and not _BULLET.match(next_line)):
+        # dosing on a continuation line: "Tab Telma 40\n   1-0-0 x 30 days"
+        name_part, dosing_part, consumed = rest, next_line.strip(), True
+    else:
+        if not _MEDICATION_STRENGTH.search(rest):
+            return None, False
+        name_part, dosing_part = rest, ""
     name_part = name_part.strip(" -–:,|")
     if not name_part or not re.search(r"[A-Za-z]{2,}", name_part):
         return None, False
 
     medicine, how, _ = lookup_medicine(name_part)
-    if form is None and (medicine is None or how != "exact"):
-        return None, False  # without "Tab./Cap." we need a known drug name
+    if (form is None or not dosing_part) and (medicine is None or how != "exact"):
+        return None, False  # Require a known medicine when the form or dosing schedule is absent.
 
     instructions = None
     paren = re.search(r"\(([^)]*)\)", dosing_part)
@@ -273,10 +283,55 @@ def parse_med_line(line: str, next_line: str | None = None) -> tuple[RawMedicati
     )
 
 
-def extract_medications(text: str) -> list[RawMedication]:
+def _handwritten_medication(line: str, next_line: str | None) -> tuple[RawMedication | None, bool]:
+    if _DOSE_CONTINUATION.match(line.strip()):
+        return None, False
+    body = _HANDWRITTEN_LIST_NUMBER.sub("", _BULLET.sub("", line.strip()))
+    form, rest = split_form(_MEDICATION_ROUTE.sub("", body))
+    strength = EXPLICIT_STRENGTH.search(rest)
+    if strength is None:
+        med, consumed = parse_med_line(body, next_line)
+        if med:
+            med.extractor_confidence = 0.75
+        return med, consumed
+
+    name = rest[:strength.start()].strip()
+    if name.endswith("/"):
+        return None, False
+    suffix = _MEDICATION_FORM_SUFFIX.search(name)
+    if suffix:
+        form = form or split_form(suffix[1] + " x")[0]
+        name = name[:suffix.start()].strip()
+    _, how, matched_name = lookup_medicine(name)
+    if form is None and (how not in {"exact", "abbreviation"} or norm_key(name) != matched_name):
+        return None, False
+    if not re.search(r"[A-Za-z]{2,}", name):
+        return None, False
+
+    directions = rest[strength.end():].strip(" .:–—-")
+    consumed = not directions and next_line is not None and bool(_DOSE_CONTINUATION.match(next_line.strip()))
+    if consumed:
+        directions = next_line.strip()
+    readable_strength = strength[0]
+    if not strength["denominator"] and _UNCLEAR_WEIGHT_UNIT.match(directions):
+        # Vision OCR can read the slash in mg/kg as a digit. Do not turn it into an absolute dose.
+        readable_strength = None
+        directions = rest[strength.start():]
+    return RawMedication(
+        name_as_written=name,
+        strength_as_written=readable_strength,
+        form_as_written=form,
+        schedule_as_written=directions,
+        instructions=clean(directions),
+        extractor_confidence=0.75,
+    ), consumed
+
+
+def extract_medications(text: str, *, handwriting: bool = False) -> list[RawMedication]:
     lines = text.splitlines()
     meds: list[RawMedication] = []
     skip_next = False
+    parse_line = _handwritten_medication if handwriting else parse_med_line
     for i, line in enumerate(lines):
         if skip_next:
             skip_next = False
@@ -284,8 +339,14 @@ def extract_medications(text: str) -> list[RawMedication]:
         if not line.strip():
             continue
         nxt = lines[i + 1] if i + 1 < len(lines) else None
-        med, consumed = parse_med_line(line, nxt)
+        normalized = medication_line(line)
+        med, consumed = parse_line(normalized, medication_line(nxt) if nxt is not None else None)
         if med:
+            if normalized != line:
+                original = _BULLET.sub("", line.strip())
+                dosing_start = None if consumed else _dosing_start(regional_digits(original))
+                med.name_as_written = original[:dosing_start].strip(" -–:,|")
+            med.source_text = f"{line.strip()} {nxt.strip()}" if consumed else line.strip()
             meds.append(med)
             skip_next = consumed
     return meds
@@ -298,7 +359,7 @@ _DX_HEADER = re.compile(
     re.I,
 )
 _KCO = re.compile(r"\b(?:k/c/o|kco|known case of)\s*[:\-]?\s*(.+)$", re.I)
-_SECTION_HEADER = re.compile(r"^\s*[A-Za-z][A-Za-z /&()]{2,40}\s*:\s*", re.I)
+_SECTION_HEADER = re.compile(r"^\s*[^\W\d_][\w\u0900-\u097f\u0c00-\u0c7f /&()]{2,40}\s*[:：]\s*", re.I)
 _NO_ALLERGY = re.compile(
     r"\b(?:nka|nkda|nkfa|no (?:known )?(?:(?:drug|food) )?allerg(?:y|ies)|nil|none|not known)\b", re.I
 )
@@ -320,7 +381,10 @@ def _split_items(value: str) -> list[str]:
     out = []
     for part in parts:
         part = _BULLET.sub("", part).strip(" .-:")
-        if part and re.search(r"[A-Za-z]{3,}", part) and len(part) <= 80:
+        has_letters = re.search(r"[A-Za-z]{3,}", part) or (
+            REGIONAL_SCRIPT.search(part) and sum(c.isalpha() for c in part) >= 3
+        )
+        if len(part) <= 80 and has_letters:
             out.append(part)
     return out
 
@@ -454,15 +518,25 @@ def extract_encounters(text: str, doc_type: str, meta: RawDocument) -> list[RawE
 # ------------------------------------------------------------------------- entry
 
 
-def extract_rules(text: str, doc_type: str) -> RawExtraction:
-    meta = extract_document_meta(text, doc_type)
+def extract_rules(text: str, doc_type: str, *, handwriting: bool = False) -> RawExtraction:
+    lines = text.splitlines()
+    localized = [clinical_line(line) for line in lines]
+    clinical_text = "\n".join(localized)
+    original_quotes = {}
+    for original, local in zip(lines, localized, strict=True):
+        original_quotes.setdefault(local.strip(), original.strip())
+    meta = extract_document_meta(clinical_text, doc_type)
     result = RawExtraction(document=meta)
     if doc_type in ("lab_report", "discharge_summary", "other", "unknown"):
         result.lab_results = extract_labs(text)
     if doc_type in ("prescription", "discharge_summary", "unknown"):
-        result.medications = extract_medications(text)
+        result.medications = extract_medications(text, handwriting=handwriting)
     if doc_type != "lab_report":
-        result.diagnoses = extract_diagnoses(text)
-        result.allergies = extract_allergies(text)
-    result.encounters = extract_encounters(text, doc_type, meta)
+        result.diagnoses = extract_diagnoses(clinical_text)
+        result.allergies = extract_allergies(clinical_text)
+    result.encounters = extract_encounters(clinical_text, doc_type, meta)
+    for item in [*result.diagnoses, *result.allergies, *result.encounters]:
+        item.source_text = original_quotes.get(item.source_text, item.source_text)
+    for encounter in result.encounters:
+        encounter.notes = original_quotes.get(encounter.notes, encounter.notes)
     return result
